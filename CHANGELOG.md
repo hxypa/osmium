@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1
+
+- **File associations:** turning off "open links" no longer leaves .torrent files pointing at a missing handler, and never removes a magnet handler that belongs to another app.
+
 ## 0.5.0: polish
 
 **Look**

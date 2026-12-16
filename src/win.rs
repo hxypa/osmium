@@ -1,6 +1,16 @@
 //! Windows shell integration (per-user, no admin needed):
 //! "Scan with Osmium" in Explorer's right-click menu, and opening magnet links / .torrent files with Osmium.
 
+/// The default value of a registry key, if it has one.
+#[cfg(windows)]
+fn reg_value(key: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    let o = std::process::Command::new("reg").args(["query", key, "/ve"]).creation_flags(0x0800_0000).output().ok()?;
+    if !o.status.success() { return None; }
+    let t = String::from_utf8_lossy(&o.stdout).to_string();
+    t.lines().find(|l| l.contains("REG_SZ")).map(|l| l.split("REG_SZ").nth(1).unwrap_or("").trim().to_string())
+}
+
 #[cfg(windows)]
 fn reg(args: &[&str]) {
     use std::os::windows::process::CommandExt;
@@ -45,7 +55,13 @@ pub fn set_default_handler(on: bool) {
             reg(&["add", r"HKCU\Software\Classes\Osmium.Torrent\shell\open\command", "/ve", "/d", &cmd, "/f"]);
             reg(&["add", r"HKCU\Software\Classes\.torrent", "/ve", "/d", "Osmium.Torrent", "/f"]);
         } else {
-            reg(&["delete", r"HKCU\Software\Classes\magnet", "/f"]);
+            // Only remove what is ours: another app may have taken these over since.
+            if reg_value(r"HKCU\Software\Classes\magnet\shell\open\command").is_some_and(|v| v.to_ascii_lowercase().contains("osmium")) {
+                reg(&["delete", r"HKCU\Software\Classes\magnet", "/f"]);
+            }
+            if reg_value(r"HKCU\Software\Classes\.torrent").is_some_and(|v| v.contains("Osmium.Torrent")) {
+                reg(&["delete", r"HKCU\Software\Classes\.torrent", "/ve", "/f"]);
+            }
             reg(&["delete", r"HKCU\Software\Classes\Osmium.Torrent", "/f"]);
         }
     }
