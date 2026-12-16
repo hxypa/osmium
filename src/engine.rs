@@ -211,6 +211,16 @@ pub struct Settings {
     pub roundness: f32,
     /// How the app's own words are written: "lower", "title" or "sentence".
     pub text_case: String,
+    /// Your own base colours (None = Osmium's): background and text, for each mode.
+    pub dark_bg: Option<[u8; 3]>,
+    pub dark_ink: Option<[u8; 3]>,
+    pub light_bg: Option<[u8; 3]>,
+    pub light_ink: Option<[u8; 3]>,
+    /// Folders you saved to recently (newest first), offered in "add links".
+    pub recent_dirs: Vec<String>,
+    /// Bumped when a default changes, so older settings files pick up the new default once.
+    #[serde(default)]
+    pub look_version: u32,
     pub vt_api_key: String,
     pub vt_upload: bool,
     pub auto_scan: bool,
@@ -303,7 +313,13 @@ impl Default for Settings {
             font: "Consolas".into(),
             ui_zoom: 1.0,
             roundness: 1.0,
-            text_case: "lower".into(),
+            text_case: "title".into(),
+            dark_bg: None,
+            dark_ink: None,
+            light_bg: None,
+            light_ink: None,
+            recent_dirs: Vec::new(),
+            look_version: 2,
             frosted: true,
             vt_api_key: String::new(),
             vt_upload: false,
@@ -571,6 +587,7 @@ impl Engine {
         let defaults = Settings::default();
         if settings.update_repo.trim().is_empty() { settings.update_repo = defaults.update_repo; }
         if settings.rules_url.trim().is_empty() { settings.rules_url = defaults.rules_url; }
+        if settings.look_version < 2 { settings.text_case = "title".into(); settings.look_version = 2; }
         if settings.delete_archives_after_extract { settings.archive_cleanup = "delete".into(); settings.delete_archives_after_extract = false; }
         let mut jobs: Vec<Job> = std::fs::read(dd.join("jobs.json"))
             .ok()

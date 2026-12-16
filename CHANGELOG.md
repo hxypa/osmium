@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0: polish
+
+**Look**
+- **Your own black and white:** pick the background and text colours for dark and light mode. Every other shade is worked out from those two.
+- **Accents:** a little stronger, still quiet.
+- **Light mode:** text no longer fades into the background, and slider tracks and checkboxes are visible.
+- **Corners:** the setting now changes every button, box, card, window and the app's own window corners, from square to very round.
+- **Title Case** is the default text style. Names keep their own spelling (API, VirusTotal, YouTube, yt-dlp, HTTP), and download names are never changed.
+- **Sentence case** only capitalises after a full stop.
+- **Section titles** in settings sit in proper tabs with room around the words.
+- **Buttons and text boxes** have more padding, and every settings box uses the same label column, so everything lines up.
+- **Pointing hand** over every window's × button.
+- **Sidebar:** the "osmium by hxypa" block is gone. The credit lives in the title bar and status bar.
+
+**Settings**
+- **Save prompt:** closing with unsaved changes asks: save, discard or keep editing. A gold "● unsaved changes" note shows while you edit.
+- **Tooltips:** point at any setting's name for a plain-English explanation.
+
+**Downloads**
+- **Folders remembered:** "add links" starts in the folder you used last, and **recent ▾** lists your last six.
+
 ## 0.4.1
 
 - **Text style:** settings → look → text style switches Osmium's own words between lowercase (the default), Title Case and Sentence case. Download names, file names, links and site names are never changed.

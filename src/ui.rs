@@ -58,9 +58,11 @@ pub struct App {
     pick_files: Option<(u64, Vec<bool>)>,
     update_dismissed: bool,
     updating: bool,
-    last_shape: Option<(bool, i32, i32)>,
+    last_shape: Option<(bool, i32, i32, u32)>,
     font_applied: String,
     cleanup_remember: bool,
+    settings_ask_save: bool,
+    settings_close_requested: bool,
     zoom_applied: f32,
 }
 
@@ -105,6 +107,8 @@ impl App {
             report: None,
             guide_open: first,
             guide_tab: GuideTab::Start,
+            settings_ask_save: false,
+            settings_close_requested: false,
             cleanup_remember: false,
             font_applied: font.clone(),
             zoom_applied: 1.0,
@@ -133,7 +137,10 @@ impl App {
             self.add_package.clear();
             self.add_force_media = false;
             self.add_paused = false;
-            self.add_dir = self.engine.settings.lock().download_dir.to_string_lossy().to_string();
+            // Start in the folder you used last time (falls back to the default download folder).
+            let st = self.engine.settings.lock().clone();
+            self.add_dir = st.recent_dirs.first().filter(|d| std::path::Path::new(d).exists()).cloned()
+                .unwrap_or_else(|| st.download_dir.to_string_lossy().to_string());
             self.add_text = text;
         } else if !text.is_empty() {
             if !self.add_text.is_empty() && !self.add_text.ends_with('\n') { self.add_text.push('\n'); }
@@ -186,7 +193,7 @@ impl App {
             ctx.set_zoom_factor(z);
             self.zoom_applied = z;
         }
-        let key = format!("{:?}{:.2}{}{:.2}{:?}{:?}{}{}{:.2}", s.theme, s.opacity, s.frosted, s.accent_strength, s.accent_a, s.accent_b, s.backdrop, s.hover_accents, s.roundness);
+        let key = format!("{:?}{:.2}{}{:.2}{:?}{:?}{}{}{:.2}{:?}{:?}{:?}{:?}", s.theme, s.opacity, s.frosted, s.accent_strength, s.accent_a, s.accent_b, s.backdrop, s.hover_accents, s.roundness, s.dark_bg, s.dark_ink, s.light_bg, s.light_ink);
         if self.applied.as_deref() == Some(key.as_str()) { return; }
         theme::apply(ctx, p);
         // Frosted glass behind the window (Windows 10/11). Other systems just get transparency.
@@ -224,6 +231,20 @@ pub fn cased(s: &str) -> String {
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut String, first_word: &mut bool| {
         if word.is_empty() { return; }
+        // Names with their own spelling.
+        let fixed = match word.to_ascii_lowercase().trim_end_matches(['.', ',', ':', ';']) {
+            "api" => Some("API"), "virustotal" => Some("VirusTotal"), "youtube" => Some("YouTube"),
+            "7-zip" => Some("7-Zip"), "yt-dlp" => Some("yt-dlp"), "ffmpeg" => Some("ffmpeg"), "md5" => Some("MD5"),
+            "kb/s" => Some("KB/s"), "url" => Some("URL"), "http" => Some("HTTP"), "ftp" => Some("FTP"), "github" => Some("GitHub"), "itch.io" => Some("itch.io"),
+            _ => None,
+        };
+        if let Some(f) = fixed {
+            let tail: String = word.chars().skip_while(|c| !matches!(c, '.' | ',' | ':' | ';')).collect();
+            let tail = if word.to_ascii_lowercase().starts_with("itch.io") || word.to_ascii_lowercase().starts_with("kb/s") { String::new() } else { tail };
+            out.push_str(f); out.push_str(&tail);
+            *first_word = false; word.clear();
+            return;
+        }
         let starts_alpha = word.chars().next().is_some_and(|c| c.is_alphabetic());
         let up = starts_alpha && !keep(word) && (mode == 1 || *first_word);
         if up {
@@ -239,8 +260,8 @@ pub fn cased(s: &str) -> String {
         if ch.is_whitespace() || ch == '(' || ch == '"' || ch == '“' {
             flush(&mut word, &mut out, &mut first_word);
             out.push(ch);
-            // A new sentence after a line break.
-            if ch == '\n' && mode == 2 { first_word = true; }
+            // A new sentence starts after . ! or ? (line breaks alone don't start one).
+            if mode == 2 && out.trim_end().ends_with(['.', '!', '?']) && !out.trim_end().ends_with("..") { first_word = true; }
         } else {
             word.push(ch);
         }
@@ -280,7 +301,7 @@ fn kind_tag(ui: &mut egui::Ui, p: &Pal, k: Kind) {
     let t = match k { Kind::Http => "http", Kind::Ftp => "ftp", Kind::Torrent => "torrent", Kind::Media => "media" };
     egui::Frame::none()
         .stroke(Stroke::new(1.0_f32, p.line))
-        .rounding(Rounding::same(3.0))
+        .rounding(Rounding::same(3.0 * p.round))
         .inner_margin(egui::Margin::symmetric(5.0, 0.0))
         .show(ui, |ui| ui.label(mono(t, 10.5, p.dim)));
 }
@@ -294,13 +315,70 @@ fn status_color(p: &Pal, s: &Status) -> Color32 {
     }
 }
 
+/// Plain-English help for each setting, shown when you point at its name.
+fn setting_tip(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "save to" => "Where new downloads go unless you pick another folder when adding them.",
+        "at once" => "How many downloads run at the same time. The rest wait their turn.",
+        "connections/file" => "How many pieces of one file download in parallel. More is usually faster; some hosts limit this.",
+        "speed limit KB/s" => "Caps total download speed. 0 means no limit. 1024 KB/s is about 1 MB/s.",
+        "watch clipboard" => "When you copy links anywhere, Osmium offers to download them.",
+        "close button" => "Whether the X hides Osmium in the tray (downloads keep going) or quits.",
+        "minimize button" => "Whether minimise hides Osmium in the tray instead of the taskbar.",
+        "startup" => "Start Osmium quietly in the tray when Windows starts.",
+        "notifications" => "Windows notifications when downloads finish or fail.",
+        "auto-retry" => "How many times a download that hits a temporary error tries again by itself.",
+        "connections per site (site=number, one per line)" => "Some hosts block you if you open too many connections. Write site=number to cap one site, e.g. mega.nz=1.",
+        "rules update url" => "Where Osmium fetches small fixes for file-host support. Leave as it is unless you know you need another.",
+        "host rules" => "Small recipes that teach Osmium a new file host or fix one, without updating the app.",
+        "choose files" => "For torrents with many files, ask which ones to download first.",
+        "seed until ratio" => "After a torrent finishes, keep sharing until you've uploaded this many times its size. 1.0 = as much as you downloaded.",
+        "keep seeding" => "Keep sharing finished torrents with others.",
+        "torrent port" => "The network port torrents use. Change only if your router needs a specific one.",
+        "video quality" => "Default quality for YouTube and other video sites.",
+        "bridge port" => "The local port the browser extension uses to reach Osmium. Change both together if something else uses it.",
+        "explorer menu" => "Adds \"Scan with Osmium\" when you right-click a file in File Explorer.",
+        "open links" => "Makes magnet links and .torrent files open in Osmium.",
+        "update from" => "The GitHub project Osmium checks for new versions.",
+        "keep yt-dlp fresh" => "Updates the video downloader weekly so YouTube and others keep working.",
+        "portable mode" => "Keep all settings next to Osmium.exe (for USB sticks) instead of in your user folder.",
+        "alt limit KB/s" => "The slower speed used in slow mode, so games and calls stay smooth.",
+        "on now" => "Turn slow mode on right now. You can also click the speed in the status bar.",
+        "schedule" => "Turn slow mode on automatically between these hours every day.",
+        "auto-extract" => "Unpack .zip, .rar and .7z downloads (and repack parts) as soon as they finish.",
+        "after extracting" => "What happens to the archive files once their contents are unpacked.",
+        "7-zip" => "The program Osmium uses to unpack archives.",
+        "api key" => "Your free VirusTotal key. With it, finished files are also checked by 70+ antivirus engines.",
+        "auto-check" => "Check every finished download automatically.",
+        "upload unknown" => "Send files VirusTotal has never seen for a fresh scan. Off by default for privacy.",
+        "theme" => "Dark or light.",
+        "see-through" => "How much of your desktop shows through the window.",
+        "frosted glass" => "Blurs whatever is behind the window (Windows 10/11).",
+        "accents" => "The faint gold and blue touches. Slide to off for pure black and white.",
+        "accent colours" => "Pick your own two accent colours.",
+        "base colours" => "Your own background and text colours for this mode. Everything else is shaded from these two.",
+        "background glow" => "A faint coloured wash behind everything.",
+        "hover accents" => "Tint a few buttons when the pointer is over them.",
+        "font" => "The typeface used everywhere in Osmium.",
+        "text style" => "How Osmium writes its own words. Your file names are never changed.",
+        "text size" => "Makes all text and buttons bigger or smaller.",
+        "corners" => "How rounded buttons, boxes and windows are.",
+        _ => return None,
+    })
+}
+
+/// A quiet secondary button with proper padding.
+fn small(ui: &mut egui::Ui, p: &Pal, text: RichText) -> egui::Response {
+    ui.add(egui::Button::new(text).rounding(Rounding::same(5.0 * p.round)).min_size(Vec2::new(0.0, 24.0))).on_hover_cursor(CursorIcon::PointingHand)
+}
+
 fn pill_button(ui: &mut egui::Ui, p: &Pal, label: &str, primary: bool) -> egui::Response {
     let txt = mono(label, 12.5, if primary { p.bg.to_opaque() } else { p.text });
-    let b = egui::Button::new(txt).rounding(Rounding::same(5.0));
+    let b = egui::Button::new(txt).rounding(Rounding::same(5.0 * p.round));
     let b = if primary { b.fill(p.fill).stroke(Stroke::NONE) } else { b };
     let r = ui.add(b);
     if primary && r.hovered() {
-        let ring = if p.hover_accent { theme::mix(p.fill, p.gold, 0.6).gamma_multiply(0.75) } else { p.fill.gamma_multiply(0.6) };
+        let ring = if p.hover_accent { theme::mix(p.fill, p.gold, 0.75).gamma_multiply(0.9) } else { p.fill.gamma_multiply(0.6) };
         ui.painter().rect_stroke(r.rect.expand(1.5), Rounding::same(6.0 * p.round), Stroke::new(1.0_f32, ring));
     }
     r.on_hover_cursor(CursorIcon::PointingHand)
@@ -419,7 +497,7 @@ impl eframe::App for App {
                 if self.confirm_remove.is_some() { self.confirm_remove = None; }
                 else if !self.selected.is_empty() && !self.add_open && !self.settings_open && self.report.is_none() && !self.guide_open { self.selected.clear(); }
                 else if self.add_open { self.add_open = false; }
-                else if self.settings_open { self.settings_open = false; }
+                else if self.settings_open { self.settings_close_requested = true; }
                 else if self.report.is_some() { self.report = None; }
                 else if self.guide_open { self.guide_open = false; }
             }
@@ -458,13 +536,13 @@ impl eframe::App for App {
         // window background (translucent)
         let screen = ctx.screen_rect();
         let px = ctx.pixels_per_point();
-        let shape_key = (maximized, (screen.width() * px) as i32, (screen.height() * px) as i32);
+        let shape_key = (maximized, (screen.width() * px) as i32, (screen.height() * px) as i32, (p.round * 100.0) as u32);
         if self.last_shape != Some(shape_key) {
-            crate::tray::round_corners(shape_key.0, shape_key.1, shape_key.2);
+            crate::tray::round_corners(shape_key.0, shape_key.1, shape_key.2, p.round);
             self.last_shape = Some(shape_key);
         }
         let bgp = ctx.layer_painter(egui::LayerId::background());
-        let round = if maximized { 0.0 } else { 8.0 };
+        let round = if maximized { 0.0 } else { 8.0 * p.round };
         bgp.rect(screen, Rounding::same(round), p.bg, Stroke::new(1.0_f32, p.line));
 
         // ---------------- title bar
@@ -557,7 +635,7 @@ impl eframe::App for App {
                 });
                 *engine.when_done.lock() = wd;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.search).id(self.search_id).hint_text(mono("search downloads", 12.5, p.faint)).desired_width(ui.available_width().clamp(90.0, 200.0)).font(FontId::monospace(12.5)).vertical_align(Align::Center).margin(egui::Margin::symmetric(8.0, 5.0))).on_hover_text("Find a download by name (Ctrl+F)");
+                    ui.add(egui::TextEdit::singleline(&mut self.search).margin(egui::Margin::symmetric(8.0, 5.0)).id(self.search_id).hint_text(mono("search downloads", 12.5, p.faint)).desired_width(ui.available_width().clamp(90.0, 200.0)).font(FontId::monospace(12.5)).vertical_align(Align::Center).margin(egui::Margin::symmetric(8.0, 5.0))).on_hover_text("Find a download by name (Ctrl+F)");
                 });
             });
         });
@@ -646,7 +724,7 @@ impl eframe::App for App {
                     let n = jobs.iter().filter(|j| matches_filter(j, f)).count();
                     let sel = self.filter == f;
                     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::click());
-                    if sel || resp.hovered() { ui.painter().rect_filled(r, Rounding::same(4.0), if sel { p.track } else { p.card_hi }); }
+                    if sel || resp.hovered() { ui.painter().rect_filled(r, Rounding::same(4.0 * p.round), if sel { p.track } else { p.card_hi }); }
                     if sel {
                         // a thin gold-to-blue marker on the chosen list
                         let m = Rect::from_min_size(r.left_top() + Vec2::new(0.0, 5.0), Vec2::new(2.0, r.height() - 10.0));
@@ -686,19 +764,10 @@ impl eframe::App for App {
                 ui.set_width(ui.available_width());
                 ui.label(mono("copy links anywhere —\nosmium offers to grab\nthem.\n\ndrop a .torrent, a .txt\nof links, or any file\nto scan it.\n\ndrag across rows to\nselect several.", 10.5, p.faint));
             });
-            // Credit, pinned to the bottom of the sidebar.
+            // Version, pinned to the bottom of the sidebar.
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 ui.add_space(4.0);
-                ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 10.0, p.faint));
-                ui.horizontal(|ui| {
-                    theme::logo_tile(ui, &p, 26.0);
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new("osmium").family(FontFamily::Monospace).size(12.5).color(p.text));
-                        ui.label(theme::grad_text("by hxypa", 12.5, p.gold, p.blue));
-                    });
-                }).response.on_hover_text("Osmium is made by hxypa");
+                ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 10.0, p.faint)).on_hover_text("Osmium version. Updates come from github.com/hxypa/osmium.");
             });
         });
 
@@ -732,7 +801,7 @@ impl eframe::App for App {
             if !self.selected.is_empty() {
                 let ids: Vec<u64> = self.order.iter().copied().filter(|id| self.selected.contains(id)).collect();
                 let n = self.selected.len();
-                egui::Frame::none().fill(p.card_hi).stroke(Stroke::new(1.0_f32, p.dim.gamma_multiply(0.6))).rounding(Rounding::same(6.0)).inner_margin(egui::Margin::symmetric(12.0, 6.0)).show(ui, |ui| {
+                egui::Frame::none().fill(p.card_hi).stroke(Stroke::new(1.0_f32, p.dim.gamma_multiply(0.6))).rounding(Rounding::same(6.0 * p.round)).inner_margin(egui::Margin::symmetric(12.0, 6.0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(mono(format!("{n} selected"), 12.5, p.text));
                         ui.label(mono("│", 13.0, p.line));
@@ -787,7 +856,7 @@ impl eframe::App for App {
                 }
                 let band = Rect::from_x_y_ranges(screen.left() + 206.0..=screen.right() - 16.0, lo..=hi);
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("band")));
-                painter.rect(band, Rounding::same(4.0), p.blue.gamma_multiply(0.10), Stroke::new(1.0_f32, p.blue.gamma_multiply(0.7)));
+                painter.rect(band, Rounding::same(4.0 * p.round), p.blue.gamma_multiply(0.10), Stroke::new(1.0_f32, p.blue.gamma_multiply(0.7)));
                 ctx.request_repaint();
             }
         }
@@ -843,6 +912,15 @@ impl eframe::App for App {
         self.guide_window(ctx, &p);
         self.files_window(ctx, &p);
         self.cleanup_window(ctx, &p);
+        // Window × buttons: show the pointing hand like every other button.
+        if let Some(pos) = ctx.pointer_hover_pos() {
+            for t in ["add downloads", "settings", "safety report", "guide", "choose files"] {
+                if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::new(t))) {
+                    let close = Rect::from_min_max(Pos2::new(r.right() - 44.0, r.top()), Pos2::new(r.right(), r.top() + 46.0));
+                    if close.contains(pos) { ctx.set_cursor_icon(CursorIcon::PointingHand); }
+                }
+            }
+        }
 
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
@@ -912,7 +990,7 @@ fn empty_state(ui: &mut egui::Ui, p: &Pal, nothing: bool, add: &mut bool, guide:
             ui.label(mono("nothing here yet", 14.0, p.dim));
             ui.add_space(14.0);
             for (n, t) in [("1", "copy or paste links — host links, magnets, youtube"), ("2", "give a batch a package name → one tidy folder"), ("3", "every finished download gets a safety check")] {
-                ui.label(mono(format!("{n}  {t}"), 12.0, p.faint));
+                ui.label(mono(format!("{n}  {t}"), 12.0, p.dim));
                 ui.add_space(4.0);
             }
             ui.add_space(16.0);
@@ -952,7 +1030,7 @@ fn package_card(ui: &mut egui::Ui, p: &Pal, name: &str, items: &[&Job], collapse
     let complete = done == items.len();
     let pid = egui::Id::new(("pkg", name));
     let hov = ui.ctx().data(|d| d.get_temp::<Rect>(pid)).is_some_and(|r| ui.rect_contains_pointer(r));
-    let card = egui::Frame::none().fill(p.card_hi).stroke(Stroke::new(1.0_f32, if hov { p.dim.gamma_multiply(0.6) } else { p.line })).rounding(Rounding::same(7.0)).inner_margin(egui::Margin::symmetric(12.0, 9.0)).show(ui, |ui| {
+    let card = egui::Frame::none().fill(p.card_hi).stroke(Stroke::new(1.0_f32, if hov { p.dim.gamma_multiply(0.6) } else { p.line })).rounding(Rounding::same(7.0 * p.round)).inner_margin(egui::Margin::symmetric(12.0, 9.0)).show(ui, |ui| {
         ui.horizontal(|ui| {
             let arrow = if collapsed { "▸" } else { "▾" };
             if text_button(ui, raw(format!("{arrow} {name}"), 14.0, p.text).strong(), p.text).clicked() {
@@ -1022,8 +1100,8 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
     let row_hit = prev.map(|r| ui.interact(r, rid, Sense::click_and_drag()));
     let row_hover = prev.is_some_and(|r| ui.rect_contains_pointer(r));
     let frame_resp = egui::Frame::none()
-        .fill(if sel { theme::mix(p.track, p.blue, 0.18) } else if row_hover { p.card_hi } else { p.card })
-        .stroke(Stroke::new(if sel { 1.5_f32 } else { 1.0_f32 }, if sel { theme::mix(p.blue, p.text, 0.35) } else if row_hover { p.dim.gamma_multiply(0.55) } else { p.line.gamma_multiply(0.7) })).rounding(Rounding::same(6.0)).inner_margin(egui::Margin::symmetric(12.0, 8.0)).show(ui, |ui| {
+        .fill(if sel { theme::mix(p.track, p.blue, 0.26) } else if row_hover { p.card_hi } else { p.card })
+        .stroke(Stroke::new(if sel { 1.5_f32 } else { 1.0_f32 }, if sel { theme::mix(p.blue, p.text, 0.35) } else if row_hover { p.dim.gamma_multiply(0.55) } else { p.line.gamma_multiply(0.7) })).rounding(Rounding::same(6.0 * p.round)).inner_margin(egui::Margin::symmetric(12.0, 8.0)).show(ui, |ui| {
         ui.horizontal(|ui| {
             kind_tag(ui, p, j.kind);
             let w = (ui.available_width() - 240.0).max(80.0);
@@ -1144,7 +1222,7 @@ fn window<'a>(title: &'a str, p: &Pal) -> egui::Window<'a> {
     };
     egui::Window::new(job).id(egui::Id::new(title))
         .collapsible(false)
-        .frame(egui::Frame::window(&egui::Style::default()).fill(p.card_hi.to_opaque()).stroke(Stroke::new(1.0_f32, p.line)).rounding(Rounding::same(8.0)).inner_margin(egui::Margin::same(14.0)))
+        .frame(egui::Frame::window(&egui::Style::default()).fill(p.card_hi.to_opaque()).stroke(Stroke::new(1.0_f32, p.line)).rounding(Rounding::same(8.0 * p.round)).inner_margin(egui::Margin::same(16.0)))
 }
 
 impl App {
@@ -1156,7 +1234,7 @@ impl App {
             ui.label(mono("paste anything with links in it — one per line or a whole messy page.", 11.5, p.dim));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut self.add_text)
+                ui.add(egui::TextEdit::multiline(&mut self.add_text).margin(egui::Margin::symmetric(8.0, 5.0))
                     .desired_rows(9).desired_width(f32::INFINITY).font(FontId::monospace(12.0))
                     .hint_text(mono("https://fuckingfast.co/xxxx#Game.part01.rar\nhttps://fuckingfast.co/yyyy#Game.part02.rar\nmagnet:?xt=urn:btih:…\nhttps://youtu.be/…", 12.0, p.faint)));
             });
@@ -1183,13 +1261,24 @@ impl App {
             egui::Grid::new("addgrid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label(mono("package", 12.0, p.dim)).on_hover_text("All files go into one folder with this name. Perfect for multi-part repacks.");
                 let hint = suggestion.clone().unwrap_or_else(|| "optional folder name".into());
-                ui.add(egui::TextEdit::singleline(&mut self.add_package).hint_text(mono(hint, 12.0, p.faint)).desired_width(460.0).font(FontId::monospace(12.0)));
+                ui.add(egui::TextEdit::singleline(&mut self.add_package).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono(hint, 12.0, p.faint)).desired_width(460.0).font(FontId::monospace(12.0)));
                 ui.end_row();
                 ui.label(mono("save to", 12.0, p.dim));
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.add_dir).desired_width(380.0).font(FontId::monospace(12.0)));
-                    if pill_button(ui, p, "browse", false).clicked() {
+                    ui.add(egui::TextEdit::singleline(&mut self.add_dir).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(380.0).font(FontId::monospace(12.0)));
+                    if pill_button(ui, p, "browse", false).on_hover_text("Pick a folder").clicked() {
                         if let Some(d) = rfd::FileDialog::new().set_directory(&self.add_dir).pick_folder() { self.add_dir = d.to_string_lossy().to_string(); }
+                    }
+                    let recent = self.engine.settings.lock().recent_dirs.clone();
+                    if !recent.is_empty() {
+                        ui.menu_button(mono("recent ▾", 12.0, p.text), |ui| {
+                            for d in &recent {
+                                if ui.button(raw(d.as_str(), 12.0, p.text)).clicked() { self.add_dir = d.clone(); ui.close_menu(); }
+                            }
+                            let def = self.engine.settings.lock().download_dir.to_string_lossy().to_string();
+                            ui.separator();
+                            if ui.button(mono("default folder", 12.0, p.dim)).on_hover_text(def.clone()).clicked() { self.add_dir = def; ui.close_menu(); }
+                        }).response.on_hover_text("Folders you saved to recently");
                     }
                 });
                 ui.end_row();
@@ -1207,13 +1296,22 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let can = !links.is_empty();
-                let r = ui.add_enabled(can, egui::Button::new(mono(format!("download {}", links.len()), 12.5, p.bg.to_opaque())).fill(p.fill).rounding(Rounding::same(5.0)));
+                let r = ui.add_enabled(can, egui::Button::new(mono(format!("download {}", links.len()), 12.5, p.bg.to_opaque())).fill(p.fill).rounding(Rounding::same(5.0 * p.round)));
                 if r.clicked() {
                     let pkg = if self.add_package.trim().is_empty() { suggestion.clone() } else { Some(self.add_package.trim().to_string()) };
                     let (n, rejected) = self.engine.add(AddRequest {
                         links: links.clone(), package: pkg, dir: Some(self.add_dir.clone().into()),
                         media_format: Some(self.add_fmt), force_media: self.add_force_media, paused: self.add_paused, ..Default::default()
                     });
+                    // Remember this folder for next time.
+                    {
+                        let mut st = self.engine.settings.lock().clone();
+                        let d = self.add_dir.trim().to_string();
+                        st.recent_dirs.retain(|x| x != &d);
+                        st.recent_dirs.insert(0, d);
+                        st.recent_dirs.truncate(6);
+                        self.engine.apply_settings(st);
+                    }
                     let msg = if rejected.is_empty() { format!("added {n}") } else { format!("added {n}, skipped {}", rejected.len()) };
                     self.toast(msg, true);
                     self.add_text.clear();
@@ -1231,20 +1329,26 @@ impl App {
         let mut save = false;
         let mut open_vt_guide = false;
         let engine = self.engine.clone();
+        let current = engine.settings.lock().clone();
+        let unsaved = serde_json::to_string(&self.draft).ok() != serde_json::to_string(&current).ok();
+        let mut cancel = std::mem::take(&mut self.settings_close_requested);
         window("settings", p).open(&mut open).default_width(600.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             theme::logo_ruled(ui, p);
             ui.vertical_centered(|ui| ui.label(mono(format!("v{} · by hxypa · element 76 · the densest metal", env!("CARGO_PKG_VERSION")), 10.5, p.faint)));
             ui.add_space(8.0);
             egui::ScrollArea::vertical().max_height(ctx.screen_rect().height() - 200.0).show(ui, |ui| {
             let d = &mut self.draft;
-            let lab = |ui: &mut egui::Ui, t: &str| { ui.label(mono(t, 12.0, p.dim)); };
+            let lab = |ui: &mut egui::Ui, t: &str| {
+                let r = ui.add(egui::Label::new(mono(t, 12.0, p.dim)).sense(Sense::hover()));
+                if let Some(tip) = setting_tip(t) { r.on_hover_text(tip); }
+            };
             theme::boxed(ui, p, "downloads", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("g1").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("g1").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "save to");
                     ui.horizontal(|ui| {
                         let mut s = d.download_dir.to_string_lossy().to_string();
-                        if ui.add(egui::TextEdit::singleline(&mut s).desired_width(300.0).font(FontId::monospace(12.0))).changed() { d.download_dir = s.into(); }
+                        if ui.add(egui::TextEdit::singleline(&mut s).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(300.0).font(FontId::monospace(12.0))).changed() { d.download_dir = s.into(); }
                         if pill_button(ui, p, "browse", false).clicked() { if let Some(x) = rfd::FileDialog::new().pick_folder() { d.download_dir = x; } }
                     });
                     ui.end_row();
@@ -1257,7 +1361,7 @@ impl App {
             ui.add_space(12.0);
             theme::boxed(ui, p, "system", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("gsys").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("gsys").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "close button"); ui.checkbox(&mut d.close_to_tray, mono("hide to tray instead of quitting (windows)", 11.0, p.faint)); ui.end_row();
                     lab(ui, "minimize button"); ui.checkbox(&mut d.minimize_to_tray, mono("minimize to tray", 11.0, p.faint)); ui.end_row();
                     lab(ui, "startup"); ui.checkbox(&mut d.start_with_os, mono("start with windows (quietly, in the tray)", 11.0, p.faint)); ui.end_row();
@@ -1270,10 +1374,10 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.label(mono("mega, gofile, mediafire, google drive, dropbox, onedrive, pixeldrain, fuckingfast, datanodes, krakenfiles, 1fichier, wetransfer, itch.io, sourceforge and more are built in.", 11.0, p.faint));
                 lab(ui, "connections per site (site=number, one per line)");
-                ui.add(egui::TextEdit::multiline(&mut d.host_limits).desired_rows(3).desired_width(f32::INFINITY).font(FontId::monospace(11.5)));
-                egui::Grid::new("ghost").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut d.host_limits).margin(egui::Margin::symmetric(8.0, 5.0)).desired_rows(3).desired_width(f32::INFINITY).font(FontId::monospace(11.5)));
+                egui::Grid::new("ghost").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "rules update url");
-                    ui.add(egui::TextEdit::singleline(&mut d.rules_url).hint_text(mono("raw link to a hosts.json (optional)", 11.0, p.faint)).desired_width(360.0).font(FontId::monospace(11.5)));
+                    ui.add(egui::TextEdit::singleline(&mut d.rules_url).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("raw link to a hosts.json (optional)", 11.0, p.faint)).desired_width(360.0).font(FontId::monospace(11.5)));
                     ui.end_row();
                     lab(ui, "host rules");
                     ui.horizontal(|ui| {
@@ -1294,7 +1398,7 @@ impl App {
             ui.add_space(12.0);
             theme::boxed(ui, p, "torrents", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("gtor").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("gtor").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "choose files"); ui.checkbox(&mut d.torrent_pick_files, mono("ask which files to get when a torrent has several", 11.0, p.faint)); ui.end_row();
                     lab(ui, "seed until ratio"); ui.add(egui::DragValue::new(&mut d.seed_ratio).range(0.0..=20.0).speed(0.05).fixed_decimals(1)).on_hover_text("0 = seed forever (only when 'keep seeding' is on)"); ui.end_row();
                 });
@@ -1302,10 +1406,10 @@ impl App {
             ui.add_space(12.0);
             theme::boxed(ui, p, "windows integration · updates", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("gwin").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("gwin").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "explorer menu"); ui.checkbox(&mut d.explorer_menu, mono("add “Scan with Osmium” when you right-click a file", 11.0, p.faint)); ui.end_row();
                     lab(ui, "open links"); ui.checkbox(&mut d.default_handler, mono("open magnet links and .torrent files with Osmium", 11.0, p.faint)); ui.end_row();
-                    lab(ui, "update from"); ui.add(egui::TextEdit::singleline(&mut d.update_repo).hint_text(mono("github owner/name", 11.0, p.faint)).desired_width(260.0).font(FontId::monospace(11.5))); ui.end_row();
+                    lab(ui, "update from"); ui.add(egui::TextEdit::singleline(&mut d.update_repo).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("github owner/name", 11.0, p.faint)).desired_width(260.0).font(FontId::monospace(11.5))); ui.end_row();
                     lab(ui, "keep yt-dlp fresh"); ui.checkbox(&mut d.auto_update_tools, mono("update weekly so video sites keep working", 11.0, p.faint)); ui.end_row();
                     lab(ui, "portable mode");
                     ui.label(mono(if crate::engine::is_portable() { "on — settings live next to Osmium.exe" } else { "off — put an empty portable.txt next to Osmium.exe to turn on" }, 11.0, p.faint));
@@ -1329,7 +1433,7 @@ impl App {
             theme::boxed(ui, p, "alternate speed (turtle mode)", |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(mono("a second, lower limit — switch it from the status bar, or schedule it for when you game or work.", 11.0, p.faint));
-                egui::Grid::new("galt").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("galt").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "alt limit KB/s"); ui.add(egui::DragValue::new(&mut d.alt_limit_kbps).range(16..=10_000_000).speed(50)); ui.end_row();
                     lab(ui, "on now"); ui.checkbox(&mut d.alt_enabled, ""); ui.end_row();
                     lab(ui, "schedule");
@@ -1345,7 +1449,7 @@ impl App {
             ui.add_space(12.0);
             theme::boxed(ui, p, "repacks · extraction", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("gex").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("gex").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "auto-extract"); ui.checkbox(&mut d.auto_extract, mono("unpack .zip/.rar/.7z downloads and repack parts when they finish", 11.0, p.faint)); ui.end_row();
                     lab(ui, "after extracting");
                     ui.horizontal(|ui| {
@@ -1367,7 +1471,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.label(mono("changes here show up straight away; cancel undoes them", 10.5, p.faint));
                 ui.add_space(4.0);
-                egui::Grid::new("g2").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("g2").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "theme");
                     if theme::theme_toggle(ui, p, d.theme == Theme::Dark) { d.theme = if d.theme == Theme::Dark { Theme::Light } else { Theme::Dark }; }
                     ui.end_row();
@@ -1382,10 +1486,23 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.color_edit_button_srgb(&mut d.accent_a).on_hover_text("First accent (default: dull gold)");
                         ui.color_edit_button_srgb(&mut d.accent_b).on_hover_text("Second accent (default: dusty blue)");
-                        if ui.small_button(mono("default", 11.0, p.dim)).on_hover_text("Back to dull gold and dusty blue").clicked() {
+                        if small(ui, p, mono("default", 11.0, p.dim)).on_hover_text("Back to dull gold and dusty blue").clicked() {
                             let def = crate::engine::Settings::default();
                             d.accent_a = def.accent_a; d.accent_b = def.accent_b;
                         }
+                    });
+                    ui.end_row();
+                    lab(ui, "base colours");
+                    ui.horizontal(|ui| {
+                        let dark = d.theme == Theme::Dark;
+                        let base = theme::pal(d.theme, 1.0);
+                        let (bg, ink) = if dark { (&mut d.dark_bg, &mut d.dark_ink) } else { (&mut d.light_bg, &mut d.light_ink) };
+                        let mut b = bg.unwrap_or([base.bg.r(), base.bg.g(), base.bg.b()]);
+                        let mut t = ink.unwrap_or([base.text.r(), base.text.g(), base.text.b()]);
+                        if ui.color_edit_button_srgb(&mut b).on_hover_text("Background").changed() { *bg = Some(b); }
+                        if ui.color_edit_button_srgb(&mut t).on_hover_text("Text").changed() { *ink = Some(t); }
+                        ui.label(mono(if dark { "for dark mode" } else { "for light mode" }, 11.0, p.faint));
+                        if small(ui, p, mono("default", 11.0, p.dim)).on_hover_text("Back to Osmium's black and white").clicked() { *bg = None; *ink = None; }
                     });
                     ui.end_row();
                     lab(ui, "background glow"); ui.checkbox(&mut d.backdrop, mono("a faint gold-to-blue wash behind everything", 11.0, p.faint)); ui.end_row();
@@ -1401,7 +1518,7 @@ impl App {
                                 ui.add_enabled_ui(have, |ui| { ui.selectable_value(&mut d.font, name.to_string(), mono(label, 12.0, p.text)); });
                             }
                         });
-                        if ui.small_button(mono("other font file…", 11.0, p.dim)).on_hover_text("Use any .ttf or .otf font file on your PC").clicked() {
+                        if small(ui, p, mono("other font file…", 11.0, p.dim)).on_hover_text("Use any .ttf or .otf font file on your PC").clicked() {
                             if let Some(f) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf", "ttc"]).pick_file() { d.font = f.to_string_lossy().to_string(); }
                         }
                     });
@@ -1418,12 +1535,13 @@ impl App {
                     lab(ui, "corners"); ui.add(egui::Slider::new(&mut d.roundness, 0.0..=2.0).custom_formatter(|v, _| if v <= 0.05 { "square".into() } else if v < 0.8 { "slightly round".into() } else if v <= 1.2 { "round".into() } else { "very round".into() }))
                         .on_hover_text("How rounded buttons, boxes and windows are"); ui.end_row();
                     lab(ui, "");
-                    if ui.small_button(mono("reset look", 11.0, p.dim)).on_hover_text("Put every option in this box back to how Osmium ships").clicked() {
+                    if small(ui, p, mono("reset look", 11.0, p.dim)).on_hover_text("Put every option in this box back to how Osmium ships").clicked() {
                         let def = crate::engine::Settings::default();
                         d.theme = def.theme; d.opacity = def.opacity; d.frosted = def.frosted;
                         d.accent_strength = def.accent_strength; d.accent_a = def.accent_a; d.accent_b = def.accent_b;
                         d.backdrop = def.backdrop; d.hover_accents = def.hover_accents; d.font = def.font; d.ui_zoom = def.ui_zoom; d.roundness = def.roundness;
                         d.text_case = def.text_case;
+                        d.dark_bg = None; d.dark_ink = None; d.light_bg = None; d.light_ink = None;
                     }
                     ui.end_row();
                 });
@@ -1437,8 +1555,8 @@ impl App {
                     ui.label(mono("→ sign up → profile → API key", 11.0, p.faint));
                     if text_button(ui, mono("step-by-step guide", 11.0, p.dim), p.text).clicked() { open_vt_guide = true; }
                 });
-                egui::Grid::new("g3").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                    lab(ui, "api key"); ui.add(egui::TextEdit::singleline(&mut d.vt_api_key).password(true).desired_width(360.0).font(FontId::monospace(12.0))); ui.end_row();
+                egui::Grid::new("g3").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                    lab(ui, "api key"); ui.add(egui::TextEdit::singleline(&mut d.vt_api_key).margin(egui::Margin::symmetric(8.0, 5.0)).password(true).desired_width(360.0).font(FontId::monospace(12.0))); ui.end_row();
                     lab(ui, "auto-check"); ui.checkbox(&mut d.auto_scan, mono("scan every finished download", 11.0, p.faint)); ui.end_row();
                     lab(ui, "upload unknown"); ui.checkbox(&mut d.vt_upload, mono("send files VirusTotal hasn't seen (they become public to researchers)", 11.0, p.faint)); ui.end_row();
                 });
@@ -1446,7 +1564,7 @@ impl App {
             ui.add_space(12.0);
             theme::boxed(ui, p, "torrents · media · browser", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("g4").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new("g4").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "keep seeding"); ui.checkbox(&mut d.seed_after_download, mono("share finished torrents back", 11.0, p.faint)); ui.end_row();
                     lab(ui, "torrent port"); ui.add(egui::DragValue::new(&mut d.torrent_listen_port).range(1024..=65535)); ui.end_row();
                     lab(ui, "video quality");
@@ -1476,8 +1594,9 @@ impl App {
             });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(mono("save", 12.5, p.bg.to_opaque())).fill(p.fill)).clicked() { save = true; }
-                if pill_button(ui, p, "cancel", false).clicked() { self.settings_open = false; }
+                if pill_button(ui, p, "save", true).on_hover_text("Keep these settings").clicked() { save = true; }
+                if pill_button(ui, p, "cancel", false).on_hover_text("Close without saving").clicked() { cancel = true; }
+                if unsaved { ui.label(mono("● unsaved changes", 11.0, p.gold)); }
             });
         });
         if open_vt_guide { self.guide_open = true; self.guide_tab = GuideTab::VirusTotal; }
@@ -1486,7 +1605,27 @@ impl App {
             self.settings_open = false;
             self.toast("settings saved", true);
         }
-        if !open { self.settings_open = false; }
+        if !open || cancel {
+            if unsaved { self.settings_ask_save = true; } else { self.settings_open = false; }
+        }
+        if self.settings_ask_save {
+            let mut choice = None;
+            window("save changes?", p).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
+                ui.label(mono("you changed some settings.", 12.5, p.text));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if pill_button(ui, p, "save", true).clicked() { choice = Some(1); }
+                    if pill_button(ui, p, "discard", false).on_hover_text("Close and forget the changes").clicked() { choice = Some(2); }
+                    if pill_button(ui, p, "keep editing", false).clicked() { choice = Some(3); }
+                });
+            });
+            match choice {
+                Some(1) => { engine.apply_settings(self.draft.clone()); self.settings_open = false; self.settings_ask_save = false; self.toast("settings saved", true); }
+                Some(2) => { self.settings_open = false; self.settings_ask_save = false; }
+                Some(3) => { self.settings_ask_save = false; }
+                _ => {}
+            }
+        }
     }
 
     /// "Unpacked — delete the archive files?"
@@ -1586,7 +1725,7 @@ impl App {
             let r = report.as_ref().unwrap();
             let vc = verdict_color(p, r.verdict);
             ui.horizontal(|ui| {
-                egui::Frame::none().stroke(Stroke::new(1.0_f32, vc)).rounding(Rounding::same(4.0)).inner_margin(egui::Margin::symmetric(8.0, 2.0)).show(ui, |ui| {
+                egui::Frame::none().stroke(Stroke::new(1.0_f32, vc)).rounding(Rounding::same(4.0 * p.round)).inner_margin(egui::Margin::symmetric(8.0, 2.0)).show(ui, |ui| {
                     ui.label(mono(r.verdict.word(), 15.0, vc).strong());
                 });
                 ui.label(mono(r.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(), 12.0, p.dim));
@@ -1811,9 +1950,13 @@ mod case_tests {
         assert_eq!(cased("open .torrent"), "Open .torrent");
         assert_eq!(cased("datanodes.to: needs a captcha"), "datanodes.to: Needs A Captcha");
         assert_eq!(cased("0 B this time"), "0 B This Time");
+        assert_eq!(cased("api key"), "API Key");
+        assert_eq!(cased("yt-dlp 2026.12.12 · ffmpeg found"), "yt-dlp 2026.12.12 · ffmpeg Found");
+        assert_eq!(cased("virustotal: off"), "VirusTotal: Off");
         set_text_case("sentence");
         assert_eq!(cased("3 of 5 files"), "3 of 5 files");
         assert_eq!(cased("remove from list"), "Remove from list");
+        assert_eq!(cased("copy links anywhere —\nosmium offers to grab\nthem.\n\ndrop a file"), "Copy links anywhere —\nosmium offers to grab\nthem.\n\nDrop a file");
         set_text_case("lower");
         assert_eq!(cased("remove from list"), "remove from list");
     }

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Osmium by hxypa",
   "author": "hxypa",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Send downloads, video pages and file-host links to the Osmium download manager by hxypa.",
   "permissions": ["contextMenus", "downloads", "cookies", "storage", "scripting", "activeTab", "notifications"],
   "host_permissions": ["<all_urls>"],

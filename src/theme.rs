@@ -38,6 +38,24 @@ pub fn customize(p: &mut Pal, s: &crate::engine::Settings) {
         // Light mode needs the same hue a little deeper to read on a pale background.
         if p.dark { c } else { mix(c, Color32::BLACK, 0.2) }
     };
+    // Your own black-and-white, if set: everything else is derived from those two colours.
+    let (cbg, cink) = if p.dark { (s.dark_bg, s.dark_ink) } else { (s.light_bg, s.light_ink) };
+    if cbg.is_some() || cink.is_some() {
+        let bg = cbg.map(|c| Color32::from_rgb(c[0], c[1], c[2])).unwrap_or(p.bg.to_opaque());
+        let ink = cink.map(|c| Color32::from_rgb(c[0], c[1], c[2])).unwrap_or(p.text);
+        let at = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
+        let m = |t: f32| mix(bg, ink, t);
+        p.bg = at(bg, p.bg.a());
+        p.panel = at(m(0.03), p.panel.a());
+        p.card = at(m(0.07), p.card.a());
+        p.card_hi = at(m(0.11), p.card_hi.a());
+        p.line = m(0.2);
+        p.text = ink;
+        p.dim = m(0.64);
+        p.faint = m(0.46);
+        p.fill = ink;
+        p.track = m(0.13);
+    }
     p.gold = mix(p.dim, tone(s.accent_a), k);
     p.blue = mix(p.dim, tone(s.accent_b), k);
     p.hover_accent = s.hover_accents && k > 0.0;
@@ -79,7 +97,7 @@ pub fn backdrop(ctx: &egui::Context, p: &Pal) {
     if !p.glow { return; }
     let r = ctx.screen_rect();
     let pt = ctx.layer_painter(egui::LayerId::background());
-    let k = if p.dark { 0.10 } else { 0.13 };
+    let k = if p.dark { 0.15 } else { 0.2 };
     let g = p.gold.gamma_multiply(k);
     let b = p.blue.gamma_multiply(k);
     let mut m = egui::Mesh::default();
@@ -126,10 +144,10 @@ pub fn pal(theme: Theme, opacity: f32) -> Pal {
             panel: a((232, 231, 227), (o * 0.62).max(0.4)),
             card: a((250, 249, 246), (o * 0.7 + 0.04).min(1.0)),
             card_hi: a((255, 255, 252), (o * 0.75 + 0.08).min(1.0)),
-            line: Color32::from_rgb(206, 204, 199),
-            text: Color32::from_rgb(26, 27, 30),
-            dim: Color32::from_rgb(98, 99, 104),
-            faint: Color32::from_rgb(156, 156, 158),
+            line: Color32::from_rgb(188, 186, 181),
+            text: Color32::from_rgb(22, 23, 26),
+            dim: Color32::from_rgb(74, 75, 80),
+            faint: Color32::from_rgb(112, 112, 116),
             fill: Color32::from_rgb(30, 31, 34),
             track: Color32::from_rgb(220, 218, 213),
             red: Color32::from_rgb(190, 58, 58),
@@ -198,7 +216,7 @@ pub fn apply(ctx: &egui::Context, p: &Pal) {
     v.window_rounding = Rounding::same(8.0 * p.round);
     v.window_shadow = egui::epaint::Shadow { offset: Vec2::new(0.0, 8.0), blur: 28.0, spread: 0.0, color: Color32::from_black_alpha(if p.dark { 140 } else { 50 }) };
     v.popup_shadow = v.window_shadow;
-    v.extreme_bg_color = if p.dark { Color32::from_rgb(10, 11, 13) } else { Color32::from_rgb(252, 251, 248) };
+    v.extreme_bg_color = if p.dark { mix(p.bg.to_opaque(), Color32::BLACK, 0.3) } else { mix(p.bg.to_opaque(), Color32::WHITE, 0.75) };
     v.faint_bg_color = p.card;
     v.override_text_color = Some(p.text);
     v.hyperlink_color = p.text;
@@ -222,11 +240,13 @@ pub fn apply(ctx: &egui::Context, p: &Pal) {
     }
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     w.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
-    v.widgets.inactive.bg_fill = if p.dark { Color32::from_rgb(20, 21, 24) } else { Color32::from_rgba_unmultiplied(250, 249, 246, 200) };
+    // Checkbox boxes and slider rails: visible on both light and dark backgrounds.
+    v.widgets.inactive.bg_fill = p.track;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.line);
     ctx.set_visuals(v);
     let mut s = (*ctx.style()).clone();
     s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-    s.spacing.button_padding = Vec2::new(10.0, 4.0);
+    s.spacing.button_padding = Vec2::new(11.0, 5.0);
     s.spacing.interact_size.y = 24.0;
     use egui::TextStyle::*;
     s.text_styles = [
@@ -277,7 +297,7 @@ pub fn bar(ui: &mut egui::Ui, p: &Pal, frac: f32, w: f32, h: f32, color: Color32
         if color == p.fill {
             // In progress: dusty blue easing into dull gold, over the main colour.
             pt.rect_filled(fr, Rounding::same(h / 2.0), p.fill.gamma_multiply(0.55));
-            hgrad(pt, fr.shrink2(Vec2::new(h / 2.0, 0.0)), mix(p.fill, p.blue, 0.55), mix(p.fill, p.gold, 0.55));
+            hgrad(pt, fr.shrink2(Vec2::new(h / 2.0, 0.0)), mix(p.fill, p.blue, 0.7), mix(p.fill, p.gold, 0.7));
         } else {
             pt.rect_filled(fr, Rounding::same(h / 2.0), color);
         }
@@ -302,7 +322,7 @@ pub fn segmap(ui: &mut egui::Ui, p: &Pal, segs: &[(f32, f32, f32, bool)], frac: 
             let seg = Rect::from_min_max(Pos2::new(x0, r.top()), Pos2::new(x1, r.bottom()));
             if color == p.fill {
                 let k = if live { 1.0 } else { 0.85 };
-                hgrad(pt, seg, mix(p.fill, p.blue, 0.5 + 0.1 * s).gamma_multiply(k), mix(p.fill, p.gold, 0.5 + 0.1 * pos).gamma_multiply(k));
+                hgrad(pt, seg, mix(p.fill, p.blue, 0.62 + 0.1 * s).gamma_multiply(k), mix(p.fill, p.gold, 0.62 + 0.1 * pos).gamma_multiply(k));
             } else {
                 pt.rect_filled(seg, Rounding::ZERO, color.gamma_multiply(if live { 1.0 } else { 0.85 }));
             }
@@ -345,7 +365,7 @@ pub fn spectrum(ui: &mut egui::Ui, p: &Pal, data: &[f32], w: f32, h: f32, t: f64
         let hh = (v.max(idle) * (r.height() / 2.0 - 1.0)).max(1.0);
         let x = r.left() + i as f32 * bw + bw * 0.18;
         let t = i as f32 / n as f32;
-        let col = mix(mix(p.fill, p.blue, 0.45), mix(p.fill, p.gold, 0.45), t).gamma_multiply(0.25 + 0.75 * t);
+        let col = mix(mix(p.fill, p.blue, 0.6), mix(p.fill, p.gold, 0.6), t).gamma_multiply(0.25 + 0.75 * t);
         let rc = Rect::from_min_max(Pos2::new(x, r.center().y - hh), Pos2::new(x + bw * 0.64, r.center().y + hh));
         pt.rect_filled(rc, Rounding::same(1.0), col);
     }
@@ -358,17 +378,19 @@ pub fn boxed<R>(ui: &mut egui::Ui, p: &Pal, label: &str, add: impl FnOnce(&mut e
         .fill(p.card)
         .stroke(Stroke::new(1.0_f32, p.line))
         .rounding(Rounding::same(6.0 * p.round))
-        .inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 12.0, bottom: 8.0 })
+        .inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 18.0, bottom: 10.0 })
         .show(ui, add);
     if !label.is_empty() {
         let label = &crate::ui::cased(label);
         let r = out.response.rect;
-        let font = FontId::new(10.5, FontFamily::Monospace);
-        let txt = format!(" {label} ");
-        let galley = ui.painter().layout_no_wrap(txt, font, p.dim);
-        let pos = Pos2::new(r.left() + 10.0, r.top() - galley.size().y / 2.0);
-        ui.painter().rect_filled(Rect::from_min_size(pos, galley.size()), Rounding::ZERO, p.bg.to_opaque());
-        ui.painter().galley(pos, galley, p.dim);
+        let font = FontId::new(11.5, FontFamily::Monospace);
+        let galley = ui.painter().layout_no_wrap(label.to_string(), font, p.text);
+        // A small tab sitting on the box's top edge: a little padding so the words never touch it.
+        let pad = Vec2::new(8.0, 3.0);
+        let size = galley.size() + pad * 2.0;
+        let tab = Rect::from_min_size(Pos2::new(r.left() + 10.0, r.top() - size.y / 2.0), size);
+        ui.painter().rect(tab, Rounding::same(4.0 * p.round), p.card_hi.to_opaque(), Stroke::new(1.0_f32, p.line));
+        ui.painter().galley(tab.min + pad, galley, p.text);
     }
     out.inner
 }
@@ -378,7 +400,7 @@ pub fn theme_toggle(ui: &mut egui::Ui, p: &Pal, dark: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(54.0, 24.0), Sense::click());
     let pt = ui.painter();
     let hov = resp.hovered();
-    pt.rect(r, Rounding::same(12.0), p.track, Stroke::new(1.0_f32, if hov { p.dim } else { p.line }));
+    pt.rect(r, Rounding::same(12.0 * p.round.min(1.0)), p.track, Stroke::new(1.0_f32, if hov { p.dim } else { p.line }));
     let anim = ui.ctx().animate_bool(resp.id, dark);
     let knob_x = egui::lerp(r.left() + 12.0..=r.right() - 12.0, anim);
     let c = Pos2::new(knob_x, r.center().y);
@@ -414,7 +436,7 @@ pub fn win_button(ui: &mut egui::Ui, p: &Pal, kind: WinBtn) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(30.0, 24.0), Sense::click());
     let pt = ui.painter();
     if resp.hovered() {
-        pt.rect_filled(r, Rounding::same(4.0), if matches!(kind, WinBtn::Close) { p.red.gamma_multiply(0.85) } else { p.track });
+        pt.rect_filled(r, Rounding::same(4.0 * p.round), if matches!(kind, WinBtn::Close) { p.red.gamma_multiply(0.85) } else { p.track });
     }
     let c = r.center();
     let s = Stroke::new(1.2_f32, if resp.hovered() && matches!(kind, WinBtn::Close) { Color32::WHITE } else { p.dim });
@@ -446,7 +468,7 @@ pub fn icon_button(ui: &mut egui::Ui, p: &Pal, icon: Icon, tip: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(24.0, 22.0), Sense::click());
     let pt = ui.painter();
     if resp.hovered() {
-        let edge = if p.hover_accent { mix(p.line, p.blue, 0.55) } else { p.line };
+        let edge = if p.hover_accent { mix(p.line, p.blue, 0.75) } else { p.line };
         pt.rect(r, Rounding::same(4.0 * p.round), p.track, Stroke::new(1.0_f32, edge));
     }
     let col = if resp.hovered() { p.text } else { p.dim };

@@ -144,20 +144,23 @@ pub fn notify(engine: &Engine, title: &str, body: &str) {
 
 /// Rounded window corners. Windows 11 rounds the real window (smooth, and the frosted blur follows it);
 /// on Windows 10 the window is clipped to a rounded shape instead. Maximized windows stay square.
-pub fn round_corners(maximized: bool, width: i32, height: i32) {
+pub fn round_corners(maximized: bool, width: i32, height: i32, roundness: f32) {
     let h = HWND.load(Ordering::Relaxed);
     if h == 0 { return; }
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute};
         use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-        let pref: i32 = if maximized { 1 } else { 2 }; // DWMWCP_DONOTROUND / DWMWCP_ROUND
+        let square = maximized || roundness < 0.25;
+        // DWMWCP_DONOTROUND / DWMWCP_ROUNDSMALL / DWMWCP_ROUND
+        let pref: i32 = if square { 1 } else if roundness < 0.8 { 3 } else { 2 };
         let hr = DwmSetWindowAttribute(h as _, DWMWA_WINDOW_CORNER_PREFERENCE as _, &pref as *const i32 as *const _, 4);
         if hr < 0 {
-            if maximized {
+            if square {
                 SetWindowRgn(h as _, std::ptr::null_mut(), 1);
             } else {
-                let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, 16, 16);
+                let r = (16.0 * roundness.min(2.0)) as i32;
+                let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, r, r);
                 SetWindowRgn(h as _, rgn, 1);
             }
         }
