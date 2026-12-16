@@ -1,6 +1,6 @@
 [package]
 name = "osmium"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 
 description = "All-in-one download manager: multi-connection HTTP/FTP, file hosts, torrents, and video sites"

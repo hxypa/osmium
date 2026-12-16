@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- **Text style:** settings → look → text style switches Osmium's own words between lowercase (the default), Title Case and Sentence case. Download names, file names, links and site names are never changed.
+
 ## 0.4.0: osmium by hxypa
 
 **Captchas, the easy way.** Hosts that want a person (datanodes, Gofile, captcha pages) no longer just fail:

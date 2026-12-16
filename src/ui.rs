@@ -176,6 +176,7 @@ impl App {
     }
 
     fn sync_theme(&mut self, ctx: &egui::Context, frame: &eframe::Frame, p: &Pal, s: &crate::engine::Settings) {
+        set_text_case(&s.text_case);
         if self.font_applied != s.font {
             theme::install_fonts(ctx, &s.font);
             self.font_applied = s.font.clone();
@@ -204,8 +205,57 @@ impl App {
 
 // ---------------------------------------------------------------- small helpers
 
-fn mono(s: impl Into<String>, size: f32, c: Color32) -> RichText {
+/// Text style for the app's own words: 0 = lowercase (as written), 1 = Title Case, 2 = Sentence case.
+static TEXT_CASE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_text_case(s: &str) {
+    TEXT_CASE.store(match s { "title" => 1, "sentence" => 2, _ => 0 }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Restyle the app's own wording, word by word. Words that look like the person's content
+/// (names with capitals, files, links, paths, the brand) are left exactly as they are.
+pub fn cased(s: &str) -> String {
+    let mode = TEXT_CASE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode == 0 { return s.to_string(); }
+    let keep = |w: &str| { let w = w.trim_end_matches(['.', ',', ';', '!', '?']); w.chars().any(|c| c.is_uppercase()) || w.contains(['.', '/', '\\', '@', '_', ':']) && w.trim_end_matches(':').contains(['.', '/', '\\', '@', '_'])
+        || w == "osmium" || w == "hxypa" || w.starts_with('.') };
+    let mut out = String::with_capacity(s.len());
+    let mut first_word = true;
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String, first_word: &mut bool| {
+        if word.is_empty() { return; }
+        let starts_alpha = word.chars().next().is_some_and(|c| c.is_alphabetic());
+        let up = starts_alpha && !keep(word) && (mode == 1 || *first_word);
+        if up {
+            let mut cs = word.chars();
+            if let Some(c) = cs.next() { out.extend(c.to_uppercase()); out.push_str(cs.as_str()); }
+        } else {
+            out.push_str(word);
+        }
+        *first_word = false;
+        word.clear();
+    };
+    for ch in s.chars() {
+        if ch.is_whitespace() || ch == '(' || ch == '"' || ch == '“' {
+            flush(&mut word, &mut out, &mut first_word);
+            out.push(ch);
+            // A new sentence after a line break.
+            if ch == '\n' && mode == 2 { first_word = true; }
+        } else {
+            word.push(ch);
+        }
+    }
+    flush(&mut word, &mut out, &mut first_word);
+    out
+}
+
+/// For the person's own text (download names, paths): never restyled.
+fn raw(s: impl Into<String>, size: f32, c: Color32) -> RichText {
     RichText::new(s).family(FontFamily::Monospace).size(size).color(c)
+}
+
+fn mono(s: impl Into<String>, size: f32, c: Color32) -> RichText {
+    RichText::new(cased(&s.into())).family(FontFamily::Monospace).size(size).color(c)
 }
 
 fn verdict_color(p: &Pal, v: Verdict) -> Color32 {
@@ -608,7 +658,7 @@ impl eframe::App for App {
                         pt.add(egui::Shape::mesh(mesh));
                     }
                     let c = if sel { p.text } else { p.dim };
-                    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, format!("{} {name}", if sel { "›" } else { " " }), FontId::monospace(12.5), c);
+                    ui.painter().text(r.left_center() + Vec2::new(8.0, 0.0), egui::Align2::LEFT_CENTER, format!("{} {}", if sel { "›" } else { " " }, cased(name)), FontId::monospace(12.5), c);
                     let nc = if f == Filter::Failed && n > 0 { p.red } else { p.faint };
                     ui.painter().text(r.right_center() - Vec2::new(8.0, 0.0), egui::Align2::RIGHT_CENTER, n.to_string(), FontId::monospace(12.0), nc);
                     let tip = match f {
@@ -645,7 +695,7 @@ impl eframe::App for App {
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(mono("osmium", 12.5, p.text));
+                        ui.label(RichText::new("osmium").family(FontFamily::Monospace).size(12.5).color(p.text));
                         ui.label(theme::grad_text("by hxypa", 12.5, p.gold, p.blue));
                     });
                 }).response.on_hover_text("Osmium is made by hxypa");
@@ -905,7 +955,7 @@ fn package_card(ui: &mut egui::Ui, p: &Pal, name: &str, items: &[&Job], collapse
     let card = egui::Frame::none().fill(p.card_hi).stroke(Stroke::new(1.0_f32, if hov { p.dim.gamma_multiply(0.6) } else { p.line })).rounding(Rounding::same(7.0)).inner_margin(egui::Margin::symmetric(12.0, 9.0)).show(ui, |ui| {
         ui.horizontal(|ui| {
             let arrow = if collapsed { "▸" } else { "▾" };
-            if text_button(ui, mono(format!("{arrow} {name}"), 14.0, p.text).strong(), p.text).clicked() {
+            if text_button(ui, raw(format!("{arrow} {name}"), 14.0, p.text).strong(), p.text).clicked() {
                 actions.push(Action::Toggle(name.to_string()));
             }
             ui.label(mono(format!("{done}/{} files", items.len()), 11.5, p.dim));
@@ -978,7 +1028,7 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
             kind_tag(ui, p, j.kind);
             let w = (ui.available_width() - 240.0).max(80.0);
             ui.allocate_ui_with_layout(Vec2::new(w, 20.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(mono(&j.name, 13.0, p.text)).truncate()).on_hover_text(&j.source);
+                ui.add(egui::Label::new(raw(&j.name, 13.0, p.text)).truncate()).on_hover_text(&j.source);
                 if scan_badge(ui, p, j.scan.as_ref(), j.scanning) { actions.push(Action::ShowReport(ReportTarget::Job(j.id))); }
                 if j.limit_kbps > 0 { ui.label(mono(format!("≤ {}/s", fmt_bytes(j.limit_kbps * 1024)), 10.5, p.faint)).on_hover_text("per-download limit — right-click to change"); }
             });
@@ -1089,7 +1139,7 @@ fn window<'a>(title: &'a str, p: &Pal) -> egui::Window<'a> {
     let job = {
         let mut j = egui::text::LayoutJob::default();
         j.append("// ", 0.0, egui::TextFormat::simple(FontId::monospace(13.0), p.dim));
-        j.append(title, 0.0, egui::TextFormat::simple(FontId::monospace(13.0), p.text));
+        j.append(&cased(title), 0.0, egui::TextFormat::simple(FontId::monospace(13.0), p.text));
         j
     };
     egui::Window::new(job).id(egui::Id::new(title))
@@ -1356,6 +1406,13 @@ impl App {
                         }
                     });
                     ui.end_row();
+                    lab(ui, "text style");
+                    ui.horizontal(|ui| {
+                        for (v, l, tip) in [("lower", "lowercase", "Osmium's quiet default: all lowercase"), ("title", "Title Case", "First Letter Of Every Word Capitalised"), ("sentence", "Sentence case", "Only the first letter capitalised")] {
+                            if ui.selectable_label(d.text_case == v, RichText::new(l).family(FontFamily::Monospace).size(11.5).color(p.text)).on_hover_text(tip).clicked() { d.text_case = v.to_string(); }
+                        }
+                    });
+                    ui.end_row();
                     lab(ui, "text size"); ui.add(egui::Slider::new(&mut d.ui_zoom, 0.8..=1.5).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)))
                         .on_hover_text("Makes all text and buttons bigger or smaller"); ui.end_row();
                     lab(ui, "corners"); ui.add(egui::Slider::new(&mut d.roundness, 0.0..=2.0).custom_formatter(|v, _| if v <= 0.05 { "square".into() } else if v < 0.8 { "slightly round".into() } else if v <= 1.2 { "round".into() } else { "very round".into() }))
@@ -1366,6 +1423,7 @@ impl App {
                         d.theme = def.theme; d.opacity = def.opacity; d.frosted = def.frosted;
                         d.accent_strength = def.accent_strength; d.accent_a = def.accent_a; d.accent_b = def.accent_b;
                         d.backdrop = def.backdrop; d.hover_accents = def.hover_accents; d.font = def.font; d.ui_zoom = def.ui_zoom; d.roundness = def.roundness;
+                        d.text_case = def.text_case;
                     }
                     ui.end_row();
                 });
@@ -1438,7 +1496,7 @@ impl App {
         let mut answer: Option<bool> = None;
         window("free up space?", p).resizable(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.set_max_width(460.0);
-            ui.label(mono(format!("{} is unpacked.", offer.title), 13.0, p.text));
+            ui.label(raw(format!("{} is unpacked.", offer.title), 13.0, p.text));
             ui.add_space(2.0);
             let n = offer.files.len();
             ui.label(mono(format!("the {n} archive file{} ({}) aren't needed any more.", if n == 1 { "" } else { "s" }, fmt_bytes(offer.bytes)), 12.0, p.dim));
@@ -1605,7 +1663,7 @@ impl App {
         let mut open = true;
         let mut start = false;
         window("choose files", p).open(&mut open).default_width(640.0).default_height(460.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            ui.label(mono(&job.name, 13.0, p.text));
+            ui.label(raw(&job.name, 13.0, p.text));
             ui.label(mono("untick anything you don't need (extra languages, bonus videos, other platforms).", 11.0, p.faint));
             ui.horizontal(|ui| {
                 if pill_button(ui, p, "all", false).clicked() { for (w, f) in wanted.iter_mut().zip(&files) { *w = !f.0.starts_with(".pad/"); } }
@@ -1739,3 +1797,24 @@ impl App {
 
 #[allow(dead_code)]
 fn _unused(_: Pos2, _: Rect) {}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+    #[test]
+    fn text_styles() {
+        set_text_case("title");
+        assert_eq!(cased("solve it here"), "Solve It Here");
+        assert_eq!(cased("open in browser ↗"), "Open In Browser ↗");
+        assert_eq!(cased("notes.zip"), "notes.zip");
+        assert_eq!(cased("Sintel"), "Sintel");
+        assert_eq!(cased("open .torrent"), "Open .torrent");
+        assert_eq!(cased("datanodes.to: needs a captcha"), "datanodes.to: Needs A Captcha");
+        assert_eq!(cased("0 B this time"), "0 B This Time");
+        set_text_case("sentence");
+        assert_eq!(cased("3 of 5 files"), "3 of 5 files");
+        assert_eq!(cased("remove from list"), "Remove from list");
+        set_text_case("lower");
+        assert_eq!(cased("remove from list"), "remove from list");
+    }
+}

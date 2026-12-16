@@ -357,10 +357,11 @@ pub fn boxed<R>(ui: &mut egui::Ui, p: &Pal, label: &str, add: impl FnOnce(&mut e
     let out = egui::Frame::none()
         .fill(p.card)
         .stroke(Stroke::new(1.0_f32, p.line))
-        .rounding(Rounding::same(6.0))
+        .rounding(Rounding::same(6.0 * p.round))
         .inner_margin(egui::Margin { left: 10.0, right: 10.0, top: 12.0, bottom: 8.0 })
         .show(ui, add);
     if !label.is_empty() {
+        let label = &crate::ui::cased(label);
         let r = out.response.rect;
         let font = FontId::new(10.5, FontFamily::Monospace);
         let txt = format!(" {label} ");

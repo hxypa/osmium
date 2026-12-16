@@ -209,6 +209,8 @@ pub struct Settings {
     pub ui_zoom: f32,
     /// Corner roundness (1.0 = normal, 0 = square).
     pub roundness: f32,
+    /// How the app's own words are written: "lower", "title" or "sentence".
+    pub text_case: String,
     pub vt_api_key: String,
     pub vt_upload: bool,
     pub auto_scan: bool,
@@ -301,6 +303,7 @@ impl Default for Settings {
             font: "Consolas".into(),
             ui_zoom: 1.0,
             roundness: 1.0,
+            text_case: "lower".into(),
             frosted: true,
             vt_api_key: String::new(),
             vt_upload: false,
