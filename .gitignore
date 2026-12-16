@@ -1,0 +1,4 @@
+/target
+/dist
+*.osmpart
+*.osmpart.json

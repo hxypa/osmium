@@ -1,0 +1,47 @@
+OSMIUM: START HERE
+==================
+
+1. Unzip this folder somewhere permanent, for example Documents\Osmium.
+   Keep all the files together. Osmium.exe uses yt-dlp, ffmpeg and 7-Zip from this folder.
+
+2. Double-click Osmium.exe.
+   If Windows shows "Windows protected your PC", click "More info", then "Run anyway".
+   That warning appears for any new app that isn't from a big company.
+
+3. That's it. To download something:
+   - Copy a link anywhere (a game's file-host links, a magnet link, a YouTube video, an itch.io page).
+     Osmium pops up and offers to download it. Click "download".
+   - Or click "+ add links" and paste.
+
+   A guide opens the first time. You can reopen it any time with the ? button at the top.
+
+
+OPTIONAL EXTRAS (each takes about a minute)
+-------------------------------------------
+
+A. Browser extension: catches downloads from your browser, and grabs every link on a repack page in one click.
+   1. In Chrome or Edge, type  chrome://extensions  (or  edge://extensions ) in the address bar and press Enter.
+   2. Switch on "Developer mode" (top right).
+   3. Click "Load unpacked" and choose the "browser-extension" folder inside this folder.
+   4. Pin the Os icon. A green dot means it's connected to Osmium.
+
+B. Antivirus check with 70+ engines (free):
+   1. Make a free account at virustotal.com.
+   2. Click your profile, then "API key", and copy the key.
+   3. In Osmium, open Settings (gear icon) > "safety · virustotal" and paste the key. Click save.
+
+C. Nice-to-haves in Settings:
+   - "start with windows": Osmium waits quietly in the tray.
+   - "open links": magnet links and .torrent files open in Osmium.
+   - "explorer menu": right-click any file > "Scan with Osmium".
+   - Portable mode: put an empty file named portable.txt next to Osmium.exe and everything stays in this folder.
+
+
+IF SOMETHING DOESN'T WORK
+-------------------------
+- A file host link fails: open the link in your browser and click its download button.
+  The extension (A) hands the download to Osmium.
+- Torrents are slow: when Windows asks, allow Osmium through the firewall.
+- Anything else: the ? guide > "help" tab.
+
+Only download things you have the right to download.

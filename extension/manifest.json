@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Osmium",
+  "version": "0.3.0",
+  "description": "Send downloads, video pages and file-host links to the Osmium download manager.",
+  "permissions": ["contextMenus", "downloads", "cookies", "storage", "scripting", "activeTab", "notifications"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "scripts": ["background.js"] },
+  "action": { "default_popup": "popup.html", "default_title": "Osmium" },
+  "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "browser_specific_settings": { "gecko": { "id": "osmium@example.org", "strict_min_version": "121.0" } }
+}
