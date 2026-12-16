@@ -205,6 +205,20 @@ fn gdrive_id(link: &str) -> Option<(String, bool)> {
 }
 
 pub async fn gdrive(client: &reqwest::Client, link: &str) -> Result<Resolution> {
+    if let Ok(u) = url::Url::parse(link) {
+        if u.host_str() == Some("docs.google.com") {
+            let segs: Vec<&str> = u.path_segments().map(|s| s.collect()).unwrap_or_default();
+            let kind = segs.first().copied().unwrap_or("");
+            let id = segs.iter().position(|s| *s == "d").and_then(|i| segs.get(i + 1)).copied();
+            if let (Some(id), true) = (id, ["document", "spreadsheets", "presentation", "drawings"].contains(&kind)) {
+                // An export link already: download it as is. A Docs/Sheets/Slides page: ask for its export.
+                if segs.contains(&"export") { return Ok(Resolution::one(link, None, "google drive")); }
+                let mime = match kind { "document" => "document", "spreadsheets" => "spreadsheet", "presentation" => "presentation", _ => "drawing" };
+                let (url, _) = gdocs_export(&format!("application/vnd.google-apps.{mime}"), id).context("google docs: unsupported file")?;
+                return Ok(Resolution::one(url, None, "google drive"));
+            }
+        }
+    }
     let (id, folder) = gdrive_id(link).context("google drive: couldn't find the file id in the link")?;
     if folder {
         let p = get_page(client, &format!("https://drive.google.com/drive/folders/{id}"), &[]).await?;
@@ -240,15 +254,35 @@ pub fn gdrive_confirm(html: &str, id: &str) -> Result<Resolution> {
     Ok(Resolution::one(u.to_string(), name, "google drive"))
 }
 
+/// Export address for a Google Docs/Sheets/Slides/Drawings file, by its type, with the file extension.
+fn gdocs_export(mime: &str, id: &str) -> Option<(String, &'static str)> {
+    let kind = mime.strip_prefix("application/vnd.google-apps.")?;
+    Some(match kind {
+        "document" => (format!("https://docs.google.com/document/d/{id}/export?format=docx"), "docx"),
+        "spreadsheet" => (format!("https://docs.google.com/spreadsheets/d/{id}/export?format=xlsx"), "xlsx"),
+        "presentation" => (format!("https://docs.google.com/presentation/d/{id}/export?format=pptx"), "pptx"),
+        "drawing" => (format!("https://docs.google.com/drawings/d/{id}/export/png"), "png"),
+        _ => return None,
+    })
+}
+
 pub fn gdrive_folder_items(html: &str, folder: &str) -> Vec<Item> {
     let s = html.replace("\\x22", "\"").replace("\\x5b", "[").replace("\\x5d", "]").replace("\\/", "/");
     let re = regex::Regex::new(&format!(r#"\["([A-Za-z0-9_-]{{20,}})",\["{}"\],"([^"]+)","([^"]+)""#, regex::escape(folder))).unwrap();
     let mut out: Vec<Item> = Vec::new();
     for c in re.captures_iter(&s) {
         if c[3].contains("folder") { continue; }
-        let link = format!("https://drive.google.com/file/d/{}/view", &c[1]);
+        let (link, name) = match gdocs_export(&c[3], &c[1]) {
+            // Google Docs/Sheets/Slides have no file to download; Drive converts them on request.
+            Some((url, ext)) => {
+                let n = c[2].to_string();
+                let n = if n.to_ascii_lowercase().ends_with(&format!(".{ext}")) { n } else { format!("{n}.{ext}") };
+                (url, n)
+            }
+            None => (format!("https://drive.google.com/file/d/{}/view", &c[1]), c[2].to_string()),
+        };
         if out.iter().any(|i| i.link == link) { continue; }
-        out.push(Item { link, name: Some(c[2].to_string()), headers: vec![] });
+        out.push(Item { link, name: Some(name), headers: vec![] });
     }
     out
 }
@@ -342,13 +376,17 @@ pub async fn wetransfer(client: &reqwest::Client, link: &str) -> Result<Resoluti
 pub async fn sourceforge(client: &reqwest::Client, link: &str) -> Result<Resolution> {
     let mut l = link.to_string();
     if l.contains("/files/") && !l.trim_end_matches('/').ends_with("/download") { l = format!("{}/download", l.trim_end_matches('/')); }
-    let p = get_page(client, &l, &[]).await?;
+    // SourceForge refuses a browser name from a non-browser, so speak as the app throughout.
+    let ua = [("User-Agent", crate::engine::PLAIN_UA)];
+    let p = get_page(client, &l, &ua).await?;
     check_status(&p, "sourceforge")?;
-    if !p.is_html { return Ok(Resolution::one(p.url, None, "sourceforge")); }
+    let headers = vec![("User-Agent".to_string(), crate::engine::PLAIN_UA.to_string())];
+    let done = |url: String| Ok(Resolution::One(Resolved { url, hoster: Some("sourceforge".into()), headers: headers.clone(), ..Default::default() }));
+    if !p.is_html { return done(p.url); }
     let direct = capture(r#"(?i)<meta[^>]+http-equiv=["']?refresh["']?[^>]+url=([^"'>]+)"#, &p.html)
         .or_else(|| capture(r#"(?i)href="(https://downloads\.sourceforge\.net/[^"]+)""#, &p.html))
         .context("sourceforge: no mirror link found")?;
-    Ok(Resolution::one(unescape(&direct), None, "sourceforge"))
+    done(unescape(&direct))
 }
 
 // ---------------------------------------------------------------- datanodes + XFileSharing family
@@ -545,6 +583,10 @@ mod tests {
         let items = gdrive_folder_items(html, "FOLD");
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name.as_deref(), Some("a.zip"));
+        let doc = r#"\x5b\x22DOCID00000000000000000001\x22,\x5b\x22FOLD\x22\x5d,\x22notes\x22,\x22application\/vnd.google-apps.document\x22"#;
+        let items = gdrive_folder_items(doc, "FOLD");
+        assert_eq!(items[0].name.as_deref(), Some("notes.docx"));
+        assert!(items[0].link.contains("/document/d/DOCID00000000000000000001/export?format=docx"));
     }
     #[test]
     fn itch_rows() {

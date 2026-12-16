@@ -44,6 +44,8 @@ pub struct Probe {
     pub html: bool,
     pub body: String,
     pub final_url: String,
+    /// The server only answered under a browser's name; use it for the download too.
+    pub alt_ua: bool,
 }
 
 fn headers_for(job: &Job) -> HeaderMap {
@@ -76,7 +78,15 @@ pub async fn probe(client: &reqwest::Client, url: &str, h: &HeaderMap, use_range
         let resp = client.get(url).headers(h.clone()).send().await?;
         if !resp.status().is_success() { bail!("server returned HTTP {}", resp.status()); }
         let final_url = resp.url().to_string();
-        return Ok(Probe { size: resp.content_length(), ranges: false, filename: None, html: false, body: String::new(), final_url });
+        return Ok(Probe { size: resp.content_length(), ranges: false, filename: None, html: false, body: String::new(), final_url, alt_ua: false });
+    }
+    if st.as_u16() == 403 && !h.contains_key(reqwest::header::USER_AGENT) {
+        // Some servers only talk to browsers; try once more under a browser's name.
+        let mut h2 = h.clone();
+        h2.insert(reqwest::header::USER_AGENT, HeaderValue::from_static(crate::engine::UA));
+        if let Ok(p) = Box::pin(probe(client, url, &h2, use_range)).await {
+            return Ok(Probe { alt_ua: true, ..p });
+        }
     }
     if !st.is_success() {
         bail!("server returned HTTP {st}");
@@ -96,7 +106,7 @@ pub async fn probe(client: &reqwest::Client, url: &str, h: &HeaderMap, use_range
     let final_url = resp.url().to_string();
     // Keep the page text so unknown hosts can be handled generically.
     let body = if html { resp.text().await.unwrap_or_default() } else { String::new() };
-    Ok(Probe { size, ranges, filename, html, body, final_url })
+    Ok(Probe { size, ranges, filename, html, body, final_url, alt_ua: false })
 }
 
 pub async fn run(ctl: &JobCtl) -> Result<()> {
@@ -135,6 +145,7 @@ pub async fn run(ctl: &JobCtl) -> Result<()> {
             p = probe(&client, &resolved.url, &headers, !resolved.no_ranges).await?;
         }
     }
+    if p.alt_ua { headers.insert(reqwest::header::USER_AGENT, HeaderValue::from_static(crate::engine::UA)); }
     if p.html && !looks_html_file(&p, &resolved) {
         if let Some(h) = &resolved.hoster {
             bail!("{h} returned a web page instead of the file (link expired or limit reached)");
@@ -295,7 +306,11 @@ async fn segmented(ctl: &JobCtl, engine: &Arc<Engine>, url: &str, headers: &Head
                     .map(|s| (s.start as f32 / t, s.pos as f32 / t, s.end as f32 / t, s.active)).collect();
                 ctl.update(|j| j.segs = map);
                 let live = sh.live.load(Ordering::Relaxed);
-                ctl.set_detail(format!("{live} connection{}", if live == 1 { "" } else { "s" }));
+                if live == 0 && sh.last_err.lock().is_some() {
+                    ctl.set_detail("reconnecting… (server not answering)".to_string());
+                } else {
+                    ctl.set_detail(format!("{live} connection{}", if live == 1 { "" } else { "s" }));
+                }
                 if last_save.elapsed() > Duration::from_secs(2) {
                     save_meta(&sh);
                     last_save = Instant::now();

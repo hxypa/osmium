@@ -76,6 +76,7 @@ async fn add(State(engine): State<Arc<Engine>>, headers: HeaderMap, Json(body): 
         filename: body.filename,
         force_media: body.media,
         media_format: body.format,
+        user_agent: if from_extension { headers.get("user-agent").and_then(|v| v.to_str().ok()).map(String::from) } else { None },
         ..Default::default()
     });
     *engine.pending_focus.lock() = true;

@@ -101,7 +101,16 @@ pub(crate) async fn get_page(client: &reqwest::Client, link: &str, headers: &[(&
     let mut req = client.get(page_url);
     for (k, v) in headers { req = req.header(*k, *v); }
     let resp = req.send().await.with_context(|| format!("could not open {}", host_of(link)))?;
-    page_from(resp).await
+    let page = page_from(resp).await?;
+    if page.status == 403 && !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+        // Some sites only talk to browsers: try once more under a browser's name.
+        let mut req = client.get(page_url).header("User-Agent", crate::engine::UA);
+        for (k, v) in headers { req = req.header(*k, *v); }
+        if let Ok(r) = req.send().await {
+            if let Ok(p2) = page_from(r).await { if p2.status != 403 { return Ok(p2); } }
+        }
+    }
+    Ok(page)
 }
 
 pub(crate) async fn page_from(resp: reqwest::Response) -> Result<Page> {

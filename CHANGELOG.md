@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1: tested on a real PC
+
+Fixes from testing every feature live on Windows.
+
+- **SourceForge:** downloads work again. SourceForge turns away apps that pretend to be a browser, so Osmium now uses its own name by default and switches to a browser's name only for sites that ask for one. This also fixes buzzheavier.
+- **Extension downloads:** files sent from the browser now carry the browser's own name along with its cookies, so sites that checked your browser accept them.
+- **Google Drive folders:** Google Docs, Sheets, Slides and Drawings inside a folder are now exported as .docx, .xlsx, .pptx and .png instead of failing. Single Docs, Sheets and Slides links work too.
+- **Server not answering:** the row now says "reconnecting…" while Osmium retries, and the final error explains that the server may be down or blocked on your network, instead of showing raw network text.
+
 ## 0.3.0: hosts, everywhere
 
 **File hosts.** Built-in resolvers for:

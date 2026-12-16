@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+/// Default: the app's own name. Many hosts turn away a browser name from something that isn't a browser;
+/// `UA` is the fallback for the few that only talk to browsers.
+pub const PLAIN_UA: &str = concat!("Osmium/", env!("CARGO_PKG_VERSION"), " (Windows NT 10.0; Win64; x64)");
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Hash)]
 pub enum Kind {
@@ -329,6 +332,8 @@ pub struct AddRequest {
     pub referer: Option<String>,
     pub cookies: Option<String>,
     pub filename: Option<String>,
+    /// The browser's own name, sent with its cookies: sites that checked the browser expect the same one.
+    pub user_agent: Option<String>,
 }
 
 pub fn classify(link: &str, force_media: bool) -> Option<Kind> {
@@ -527,7 +532,7 @@ impl Engine {
         }
         let next = jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
         let client = reqwest::Client::builder()
-            .user_agent(UA)
+            .user_agent(PLAIN_UA)
             .cookie_store(true)
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(25))
@@ -898,7 +903,7 @@ impl Engine {
                     scanning: false,
                     limit_kbps: 0,
                     retries: 0,
-                    headers: Vec::new(),
+                    headers: req.user_agent.iter().filter(|_| req.cookies.is_some()).map(|u| ("User-Agent".to_string(), u.clone())).collect(),
                     torrent_files: None,
                     files_confirmed: false,
                     torrent_cache: None,
@@ -1210,8 +1215,10 @@ pub fn short_err(e: &anyhow::Error) -> String {
         Some("couldn't find that website: check the link or your internet")
     } else if l.contains("connection refused") {
         Some("the server refused the connection: it may be down, try later")
+    } else if l.contains("deadline has elapsed") || l.contains("tcp connect error") {
+        Some("the server isn't answering: it may be down or blocked on your network, try again later")
     } else if l.contains("timed out") || l.contains("operation timed out") {
-        Some("the server stopped responding: will retry")
+        Some("the server stopped responding: try again later")
     } else if l.contains("connection reset") || l.contains("broken pipe") {
         Some("connection dropped: will retry")
     } else if l.contains("http 429") || l.contains("429 too many") {
