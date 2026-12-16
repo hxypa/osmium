@@ -4,7 +4,7 @@
 
 **File hosts.** Built-in resolvers for:
 - **MEGA:** files and folders, decrypted as they download.
-- **Gofile:** files and folders, including sub-folders.
+- **Gofile:** files and folders, including sub-folders. Gofile now blocks download apps, so these open in your browser and the extension brings the file back.
 - **Mediafire:** files and folders.
 - **Google Drive:** files, the big-file "can't scan for viruses" step, and folders.
 - **pixeldrain:** files and lists.
