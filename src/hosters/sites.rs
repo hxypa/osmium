@@ -102,7 +102,7 @@ pub async fn gofile(client: &reqwest::Client, link: &str) -> Result<Resolution> 
             Some("error-passwordRequired") => bail!("gofile: this folder is password protected"),
             Some("error-notFound") => bail!("gofile: folder not found (removed)"),
             Some("error-notPremium") | Some("error-wrongToken") | Some("error-rateLimit") =>
-                bail!("gofile: Gofile blocks download apps — open the link in your browser and press download; the Osmium extension takes it from there"),
+                bail!("gofile: Gofile blocks download apps — press “solve it here” and click download on the page"),
             Some(s) => bail!("gofile: {s} — try opening the link in your browser (the extension will catch the download)"),
             None => bail!("gofile: unexpected reply"),
         }
@@ -426,7 +426,7 @@ pub async fn xfs_from_html(client: &reqwest::Client, page: &str, html: &str, hin
         }
         let l = html.to_ascii_lowercase();
         if l.contains("g-recaptcha") || l.contains("h-captcha") || l.contains("cf-turnstile") {
-            bail!("{host}: needs a captcha — open the link in your browser; the osmium extension will catch the download");
+            bail!("{host}: needs a captcha — press “solve it here”, tick the box, then the site's download button");
         }
         if l.contains("file not found") || l.contains("file was deleted") || l.contains("no such file") { bail!("{host}: file removed"); }
         let Some((action, mut fields)) = form_fields(&html, "name=\"op\"").or_else(|| form_fields(&html, "name='op'")) else {

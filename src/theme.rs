@@ -19,6 +19,77 @@ pub struct Pal {
     pub track: Color32,
     pub red: Color32,
     pub green: Color32,
+    /// Accents: a dull gold and a dusty blue, always used faintly, often as a blend.
+    pub gold: Color32,
+    pub blue: Color32,
+    /// Accent tint on hover for a few buttons.
+    pub hover_accent: bool,
+    /// Background glow on.
+    pub glow: bool,
+    /// Corner roundness multiplier.
+    pub round: f32,
+}
+
+/// Apply the person's look settings on top of the base palette.
+pub fn customize(p: &mut Pal, s: &crate::engine::Settings) {
+    let k = s.accent_strength.clamp(0.0, 1.0);
+    let tone = |c: [u8; 3]| {
+        let c = Color32::from_rgb(c[0], c[1], c[2]);
+        // Light mode needs the same hue a little deeper to read on a pale background.
+        if p.dark { c } else { mix(c, Color32::BLACK, 0.2) }
+    };
+    p.gold = mix(p.dim, tone(s.accent_a), k);
+    p.blue = mix(p.dim, tone(s.accent_b), k);
+    p.hover_accent = s.hover_accents && k > 0.0;
+    p.glow = s.backdrop && k > 0.0;
+    p.round = s.roundness.clamp(0.0, 2.5);
+}
+
+/// Mix two colours (t = 0 → a, 1 → b).
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+}
+
+/// A rectangle filled with a left-to-right blend.
+pub fn hgrad(pt: &egui::Painter, r: Rect, a: Color32, b: Color32) {
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(r.left_top(), a);
+    m.colored_vertex(r.right_top(), b);
+    m.colored_vertex(r.right_bottom(), b);
+    m.colored_vertex(r.left_bottom(), a);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    pt.add(Shape::mesh(m));
+}
+
+/// Text where each letter shades from one colour to the other.
+pub fn grad_text(text: &str, size: f32, a: Color32, b: Color32) -> egui::text::LayoutJob {
+    let mut j = egui::text::LayoutJob::default();
+    let n = text.chars().count().max(2) - 1;
+    for (i, ch) in text.chars().enumerate() {
+        j.append(&ch.to_string(), 0.0, egui::TextFormat::simple(FontId::monospace(size), mix(a, b, i as f32 / n as f32)));
+    }
+    j
+}
+
+/// The faint gold-to-blue wash behind the whole window.
+pub fn backdrop(ctx: &egui::Context, p: &Pal) {
+    if !p.glow { return; }
+    let r = ctx.screen_rect();
+    let pt = ctx.layer_painter(egui::LayerId::background());
+    let k = if p.dark { 0.10 } else { 0.13 };
+    let g = p.gold.gamma_multiply(k);
+    let b = p.blue.gamma_multiply(k);
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(r.left_top(), b);
+    m.colored_vertex(r.right_top(), Color32::TRANSPARENT);
+    m.colored_vertex(r.right_bottom(), g);
+    m.colored_vertex(r.left_bottom(), Color32::TRANSPARENT);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    pt.add(Shape::mesh(m));
 }
 
 fn a(c: (u8, u8, u8), alpha: f32) -> Color32 {
@@ -30,10 +101,10 @@ pub fn pal(theme: Theme, opacity: f32) -> Pal {
     match theme {
         Theme::Dark => Pal {
             dark: true,
-            bg: a((13, 14, 16), o),
-            panel: a((17, 18, 21), o.max(0.55)),
-            card: a((24, 25, 29), (o + 0.05).min(1.0)),
-            card_hi: a((32, 33, 38), (o + 0.08).min(1.0)),
+            bg: a((13, 14, 16), o * 0.93),
+            panel: a((17, 18, 21), (o * 0.93).max(0.55)),
+            card: a((24, 25, 29), (o * 0.95 + 0.04).min(1.0)),
+            card_hi: a((32, 33, 38), (o * 0.95 + 0.08).min(1.0)),
             line: Color32::from_rgb(48, 50, 56),
             text: Color32::from_rgb(222, 222, 217),
             dim: Color32::from_rgb(142, 144, 148),
@@ -42,13 +113,19 @@ pub fn pal(theme: Theme, opacity: f32) -> Pal {
             track: Color32::from_rgb(38, 39, 44),
             red: Color32::from_rgb(222, 98, 98),
             green: Color32::from_rgb(118, 196, 138),
+            gold: Color32::from_rgb(196, 176, 118),
+            blue: Color32::from_rgb(116, 142, 176),
+            hover_accent: true,
+            glow: true,
+            round: 1.0,
         },
         Theme::Light => Pal {
             dark: false,
-            bg: a((238, 237, 233), o),
-            panel: a((232, 231, 227), o.max(0.55)),
-            card: a((248, 247, 244), (o + 0.05).min(1.0)),
-            card_hi: a((255, 255, 252), (o + 0.08).min(1.0)),
+            // Light colours look solid at the same alpha as dark ones, so light mode is lighter-handed.
+            bg: a((238, 237, 233), o * 0.62),
+            panel: a((232, 231, 227), (o * 0.62).max(0.4)),
+            card: a((250, 249, 246), (o * 0.7 + 0.04).min(1.0)),
+            card_hi: a((255, 255, 252), (o * 0.75 + 0.08).min(1.0)),
             line: Color32::from_rgb(206, 204, 199),
             text: Color32::from_rgb(26, 27, 30),
             dim: Color32::from_rgb(98, 99, 104),
@@ -57,27 +134,51 @@ pub fn pal(theme: Theme, opacity: f32) -> Pal {
             track: Color32::from_rgb(220, 218, 213),
             red: Color32::from_rgb(190, 58, 58),
             green: Color32::from_rgb(40, 132, 74),
+            gold: Color32::from_rgb(160, 132, 62),
+            blue: Color32::from_rgb(72, 100, 140),
+            hover_accent: true,
+            glow: true,
+            round: 1.0,
         },
     }
 }
 
 /// Everything in one monospace face: Consolas on Windows, Hack (built in) elsewhere.
-pub fn install_fonts(ctx: &egui::Context) {
+/// Fonts offered in settings: (name, file in the Windows font folder).
+pub const FONTS: &[(&str, &str)] = &[
+    ("Consolas", "consola.ttf"),
+    ("Cascadia Mono", "CascadiaMono.ttf"),
+    ("Cascadia Code", "CascadiaCode.ttf"),
+    ("Lucida Console", "lucon.ttf"),
+    ("Courier New", "cour.ttf"),
+    ("Segoe UI", "segoeui.ttf"),
+    ("Built-in (Hack)", ""),
+];
+
+/// Where a font choice lives on disk, if it's there.
+pub fn font_file(choice: &str) -> Option<std::path::PathBuf> {
+    let lower = choice.to_ascii_lowercase();
+    if lower.ends_with(".ttf") || lower.ends_with(".otf") || lower.ends_with(".ttc") {
+        let p = std::path::PathBuf::from(choice);
+        return p.exists().then_some(p);
+    }
+    let file = FONTS.iter().find(|(n, _)| n.eq_ignore_ascii_case(choice)).map(|f| f.1).unwrap_or("consola.ttf");
+    if file.is_empty() { return None; }
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let mut dirs = vec![std::path::PathBuf::from(windir).join("Fonts")];
+    // Fonts installed just for this user.
+    if let Some(l) = dirs::data_local_dir() { dirs.push(l.join("Microsoft").join("Windows").join("Fonts")); }
+    dirs.into_iter().map(|d| d.join(file)).find(|p| p.exists())
+}
+
+pub fn install_fonts(ctx: &egui::Context, choice: &str) {
     let mut fonts = egui::FontDefinitions::default();
-    let candidates = [
-        "C:\\Windows\\Fonts\\consola.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/System/Library/Fonts/SFNSMono.ttf",
-    ];
     let mut primary = "Hack".to_string();
-    for c in candidates {
-        if let Ok(bytes) = std::fs::read(c) {
-            if c.contains("consola") {
-                fonts.font_data.insert("mono".into(), egui::FontData::from_owned(bytes));
-                primary = "mono".into();
-            }
-            break;
-        }
+    let path = font_file(choice).or_else(|| font_file("Consolas"))
+        .or_else(|| ["/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"].iter().map(std::path::PathBuf::from).find(|p| p.exists()));
+    if let Some(bytes) = path.and_then(|p| std::fs::read(p).ok()) {
+        fonts.font_data.insert("mono".into(), egui::FontData::from_owned(bytes));
+        primary = "mono".into();
     }
     for fam in [FontFamily::Proportional, FontFamily::Monospace] {
         let list = fonts.families.entry(fam).or_default();
@@ -94,7 +195,7 @@ pub fn apply(ctx: &egui::Context, p: &Pal) {
     v.panel_fill = Color32::TRANSPARENT;
     v.window_fill = p.card_hi.gamma_multiply(1.0);
     v.window_stroke = Stroke::new(1.0_f32, p.line);
-    v.window_rounding = Rounding::same(8.0);
+    v.window_rounding = Rounding::same(8.0 * p.round);
     v.window_shadow = egui::epaint::Shadow { offset: Vec2::new(0.0, 8.0), blur: 28.0, spread: 0.0, color: Color32::from_black_alpha(if p.dark { 140 } else { 50 }) };
     v.popup_shadow = v.window_shadow;
     v.extreme_bg_color = if p.dark { Color32::from_rgb(10, 11, 13) } else { Color32::from_rgb(252, 251, 248) };
@@ -104,22 +205,24 @@ pub fn apply(ctx: &egui::Context, p: &Pal) {
     v.selection.bg_fill = p.fill.gamma_multiply(0.25);
     v.selection.stroke = Stroke::new(1.0_f32, p.fill);
     let w = &mut v.widgets;
-    for (st, bg, stroke) in [
-        (&mut w.noninteractive, Color32::TRANSPARENT, p.line),
-        (&mut w.inactive, Color32::TRANSPARENT, p.line),
-        (&mut w.hovered, p.card_hi, p.dim),
-        (&mut w.active, p.track, p.text),
-        (&mut w.open, p.card_hi, p.dim),
+    // Every control reacts: dim at rest, bright and slightly larger under the pointer, pressed when clicked.
+    for (st, bg, stroke, fg, grow) in [
+        (&mut w.noninteractive, Color32::TRANSPARENT, p.line, p.text, 0.0),
+        (&mut w.inactive, Color32::TRANSPARENT, p.line, p.dim, 0.0),
+        (&mut w.hovered, p.card_hi, p.text.gamma_multiply(0.7), p.text, 1.0),
+        (&mut w.active, p.track, p.text, p.text, 0.5),
+        (&mut w.open, p.card_hi, p.dim, p.text, 0.0),
     ] {
         st.bg_fill = bg;
         st.weak_bg_fill = bg;
         st.bg_stroke = Stroke::new(1.0_f32, stroke);
-        st.rounding = Rounding::same(5.0);
-        st.fg_stroke = Stroke::new(1.0_f32, p.text);
-        st.expansion = 0.0;
+        st.rounding = Rounding::same(5.0 * p.round);
+        st.fg_stroke = Stroke::new(if grow > 0.0 { 1.4 } else { 1.0 }, fg);
+        st.expansion = grow;
     }
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     w.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
-    v.widgets.inactive.bg_fill = if p.dark { Color32::from_rgb(20, 21, 24) } else { Color32::from_rgb(246, 245, 242) };
+    v.widgets.inactive.bg_fill = if p.dark { Color32::from_rgb(20, 21, 24) } else { Color32::from_rgba_unmultiplied(250, 249, 246, 200) };
     ctx.set_visuals(v);
     let mut s = (*ctx.style()).clone();
     s.spacing.item_spacing = Vec2::new(8.0, 6.0);
@@ -145,7 +248,7 @@ pub fn logo(ui: &mut egui::Ui, p: &Pal, scale: f32, color: Color32, subtitle: bo
         pt.rect_stroke(r.shrink(1.0), Rounding::same(2.0 * scale), Stroke::new(1.6 * scale, color));
         pt.text(r.left_top() + Vec2::new(5.0, 3.0) * scale, egui::Align2::LEFT_TOP, "76", FontId::monospace(9.5 * scale), p.dim);
         pt.text(r.center() + Vec2::new(0.0, 1.0 * scale), egui::Align2::CENTER_CENTER, "Os", FontId::monospace(19.0 * scale), color);
-        pt.text(r.center_bottom() - Vec2::new(0.0, 3.0 * scale), egui::Align2::CENTER_BOTTOM, "190.23", FontId::monospace(7.5 * scale), p.dim);
+        pt.text(r.center_bottom() - Vec2::new(0.0, 3.0 * scale), egui::Align2::CENTER_BOTTOM, "hxypa", FontId::monospace(7.5 * scale), p.gold);
         ui.add_space(8.0 * scale);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -154,6 +257,8 @@ pub fn logo(ui: &mut egui::Ui, p: &Pal, scale: f32, color: Color32, subtitle: bo
             if subtitle {
                 ui.add_space(2.0);
                 ui.label(egui::RichText::new("download · torrent · media · scan").family(FontFamily::Monospace).size(9.5 * scale.min(1.2)).color(p.faint));
+                ui.label(grad_text("by hxypa", 9.5 * scale.min(1.2), p.gold, p.blue))
+                    .on_hover_text("Osmium is made by hxypa");
             }
         });
     });
@@ -169,7 +274,13 @@ pub fn bar(ui: &mut egui::Ui, p: &Pal, frac: f32, w: f32, h: f32, color: Color32
     let f = frac.clamp(0.0, 1.0);
     if f > 0.0 {
         let fr = Rect::from_min_size(r.min, Vec2::new((r.width() * f).max(h), h));
-        pt.rect_filled(fr, Rounding::same(h / 2.0), color);
+        if color == p.fill {
+            // In progress: dusty blue easing into dull gold, over the main colour.
+            pt.rect_filled(fr, Rounding::same(h / 2.0), p.fill.gamma_multiply(0.55));
+            hgrad(pt, fr.shrink2(Vec2::new(h / 2.0, 0.0)), mix(p.fill, p.blue, 0.55), mix(p.fill, p.gold, 0.55));
+        } else {
+            pt.rect_filled(fr, Rounding::same(h / 2.0), color);
+        }
     }
     resp
 }
@@ -188,7 +299,13 @@ pub fn segmap(ui: &mut egui::Ui, p: &Pal, segs: &[(f32, f32, f32, bool)], frac: 
         let x0 = r.left() + r.width() * s;
         let x1 = r.left() + r.width() * pos.min(e);
         if x1 > x0 {
-            pt.rect_filled(Rect::from_min_max(Pos2::new(x0, r.top()), Pos2::new(x1, r.bottom())), Rounding::ZERO, color.gamma_multiply(if live { 1.0 } else { 0.85 }));
+            let seg = Rect::from_min_max(Pos2::new(x0, r.top()), Pos2::new(x1, r.bottom()));
+            if color == p.fill {
+                let k = if live { 1.0 } else { 0.85 };
+                hgrad(pt, seg, mix(p.fill, p.blue, 0.5 + 0.1 * s).gamma_multiply(k), mix(p.fill, p.gold, 0.5 + 0.1 * pos).gamma_multiply(k));
+            } else {
+                pt.rect_filled(seg, Rounding::ZERO, color.gamma_multiply(if live { 1.0 } else { 0.85 }));
+            }
         }
         let xe = r.left() + r.width() * e;
         pt.line_segment([Pos2::new(xe, r.top()), Pos2::new(xe, r.bottom())], Stroke::new(1.0_f32, p.bg.to_opaque()));
@@ -214,8 +331,8 @@ pub fn sparkline(ui: &mut egui::Ui, p: &Pal, data: &[f32], w: f32, h: f32) {
 }
 
 /// Header visualizer: mirrored bar spectrum of recent total throughput.
-pub fn spectrum(ui: &mut egui::Ui, p: &Pal, data: &[f32], w: f32, h: f32, t: f64) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+pub fn spectrum(ui: &mut egui::Ui, p: &Pal, data: &[f32], w: f32, h: f32, t: f64) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let pt = ui.painter();
     let n = 48usize;
     let take: Vec<f32> = data.iter().rev().take(n).rev().cloned().collect();
@@ -227,10 +344,12 @@ pub fn spectrum(ui: &mut egui::Ui, p: &Pal, data: &[f32], w: f32, h: f32, t: f64
         let idle = 0.04 + 0.03 * ((t * 1.6 + i as f64 * 0.45).sin() as f32 + 1.0);
         let hh = (v.max(idle) * (r.height() / 2.0 - 1.0)).max(1.0);
         let x = r.left() + i as f32 * bw + bw * 0.18;
-        let col = p.fill.gamma_multiply(0.25 + 0.75 * (i as f32 / n as f32));
+        let t = i as f32 / n as f32;
+        let col = mix(mix(p.fill, p.blue, 0.45), mix(p.fill, p.gold, 0.45), t).gamma_multiply(0.25 + 0.75 * t);
         let rc = Rect::from_min_max(Pos2::new(x, r.center().y - hh), Pos2::new(x + bw * 0.64, r.center().y + hh));
         pt.rect_filled(rc, Rounding::same(1.0), col);
     }
+    resp
 }
 
 /// Outlined box with a small label sitting in its top border, like terminal dashboards.
@@ -325,7 +444,10 @@ pub enum Icon { Pause, Play, Retry, Folder, Close, Shield, Gear, Help }
 pub fn icon_button(ui: &mut egui::Ui, p: &Pal, icon: Icon, tip: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(24.0, 22.0), Sense::click());
     let pt = ui.painter();
-    if resp.hovered() { pt.rect(r, Rounding::same(4.0), p.track, Stroke::new(1.0_f32, p.line)); }
+    if resp.hovered() {
+        let edge = if p.hover_accent { mix(p.line, p.blue, 0.55) } else { p.line };
+        pt.rect(r, Rounding::same(4.0 * p.round), p.track, Stroke::new(1.0_f32, edge));
+    }
     let col = if resp.hovered() { p.text } else { p.dim };
     let s = Stroke::new(1.3_f32, col);
     let c = r.center();
@@ -368,10 +490,28 @@ pub fn icon_button(ui: &mut egui::Ui, p: &Pal, icon: Icon, tip: &str) -> bool {
         }
         Icon::Help => {
             pt.circle_stroke(c, 7.0, s);
-            pt.text(c, egui::Align2::CENTER_CENTER, "?", FontId::new(11.0, FontFamily::Monospace), col);
+            // hook: an arc over the top, then a short stem; dot below
+            let hc = c + Vec2::new(0.0, -1.6);
+            let mut hook: Vec<Pos2> = (0..=10).map(|i| {
+                let a = std::f32::consts::PI * (1.0 + i as f32 * 0.13);
+                hc + Vec2::angled(a) * 2.4
+            }).collect();
+            hook.push(c + Vec2::new(0.0, 1.4));
+            pt.add(Shape::line(hook, Stroke::new(1.3_f32, col)));
+            pt.circle_filled(c + Vec2::new(0.0, 3.6), 0.9, col);
         }
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+}
+
+/// Just the element tile (Os, 76, 190.23), any size.
+pub fn logo_tile(ui: &mut egui::Ui, p: &Pal, s: f32) {
+    let k = s / 46.0;
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(s), Sense::hover());
+    let pt = ui.painter();
+    pt.rect_stroke(r.shrink(1.0), Rounding::same(2.0 * k), Stroke::new((1.6 * k).max(1.0), p.text));
+    pt.rect_stroke(r.shrink(1.0), Rounding::same(2.0 * k), Stroke::new((1.6 * k).max(1.0), p.gold.gamma_multiply(0.5)));
+    pt.text(r.center(), egui::Align2::CENTER_CENTER, "Os", FontId::monospace(19.0 * k), p.text);
 }
 
 /// I · small tile + spaced lowercase (empty screen)

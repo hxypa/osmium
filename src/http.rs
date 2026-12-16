@@ -114,9 +114,14 @@ pub async fn run(ctl: &JobCtl) -> Result<()> {
     let client = engine.client.clone();
     let job = ctl.job().context("job removed")?;
     ctl.set_detail("resolving link…");
-    let resolution = tokio::select! {
-        r = hosters::resolve(&client, &job.source) => r?,
-        _ = ctl.token.cancelled() => bail!("cancelled"),
+    let resolution = if let Some(d) = job.direct.clone() {
+        // Unlocked by a person in the solver window: go straight to the file.
+        hosters::Resolution::One(hosters::Resolved { url: d, hoster: None, ..Default::default() })
+    } else {
+        tokio::select! {
+            r = hosters::resolve(&client, &job.source) => r?,
+            _ = ctl.token.cancelled() => bail!("cancelled"),
+        }
     };
     let mut resolved = match resolution {
         hosters::Resolution::One(r) => r,

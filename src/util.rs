@@ -181,3 +181,25 @@ mod tests {
         assert_eq!(filename_from_fragment("https://fuckingfast.co/abc#Game.part01.rar").as_deref(), Some("Game.part01.rar"));
     }
 }
+
+/// Move a file or folder to the Recycle Bin. False if that isn't possible here.
+pub fn recycle(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, SHFILEOPSTRUCTW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT};
+        let Ok(abs) = std::fs::canonicalize(path) else { return false };
+        let s = abs.to_string_lossy();
+        let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        // The list of paths ends with two NULs.
+        let mut from: Vec<u16> = std::ffi::OsStr::new(s).encode_wide().collect();
+        from.extend([0, 0]);
+        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+        unsafe { SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0 }
+    }
+    #[cfg(not(windows))]
+    { let _ = path; false }
+}

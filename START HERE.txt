@@ -1,5 +1,5 @@
-OSMIUM: START HERE
-==================
+OSMIUM BY HXYPA: START HERE
+===========================
 
 1. Unzip this folder somewhere permanent, for example Documents\Osmium.
    Keep all the files together. Osmium.exe uses yt-dlp, ffmpeg and 7-Zip from this folder.

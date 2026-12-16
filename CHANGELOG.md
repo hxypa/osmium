@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.4.0: osmium by hxypa
+
+**Captchas, the easy way.** Hosts that want a person (datanodes, Gofile, captcha pages) no longer just fail:
+- **solve it here** opens the page in a small Osmium window. Tick the box, press the site's download button, and the download carries on in the same row, with the cookies and browser identity the host accepted.
+- **solve N waiting** in the toolbar walks you through every waiting link in one window, moving to the next by itself.
+- Ad pop-ups and new tabs are blocked; the host's own next page is still followed.
+- Your "you're human" passes are remembered between files, so hosts ask less often.
+
+**Removing downloads.**
+- Drag across rows to select a batch, or use Ctrl/Shift-click and Ctrl+A. A bar appears with remove, resume, pause and clear.
+- Press Delete to remove the selection. The remove box now has two buttons: **remove from list** (Enter) or **delete files too**.
+- Deleted files go to the **Recycle Bin**, so a wrong click can be undone.
+- **clear ▾** removes all finished or all failed downloads.
+
+**Unpacking.**
+- Single .zip/.rar/.7z downloads are unpacked too, into a folder named after them.
+- After a good unpack, Osmium asks whether to delete the archive files and shows how much space that frees. Choose "always do this" or set it in settings.
+
+**Look.**
+- Faint dull-gold and dusty-blue accents: a background glow, progress bars, the speed graph, selections and a few buttons on hover.
+- Light mode is see-through now; dark mode is slightly more so.
+- Every control reacts on hover, including window close buttons.
+- A full **look** section in settings: accent strength and colours, background glow, hover accents, font (or any font file), text size and corner roundness. Changes preview live, and cancel undoes them.
+
+**Plain words.**
+- The status bar says what things are: "extension: ready", "videos: ready", "virustotal: off", "speed: no limit".
+- Tooltips on every toolbar button, list, status item and setting.
+- The question-mark icon is centred, and the search box is aligned.
+
+**Osmium by hxypa.** The name is in the logo, title bar, sidebar, status bar, tray, settings, solver window, browser extension and the .exe's details. The MIT license now asks every copy to keep the credit.
+
 ## 0.3.2
 
 - **Updates for older installs:** settings saved by earlier versions left the update source blank, so those copies never updated. A blank source now means the official one.

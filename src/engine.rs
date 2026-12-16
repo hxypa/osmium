@@ -8,10 +8,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
+/// Osmium is made by hxypa.
+#[allow(dead_code)]
+pub const AUTHOR: &str = "hxypa";
+#[allow(dead_code)]
+pub const CREDIT: &str = "osmium by hxypa";
+
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// Default: the app's own name. Many hosts turn away a browser name from something that isn't a browser;
 /// `UA` is the fallback for the few that only talk to browsers.
-pub const PLAIN_UA: &str = concat!("Osmium/", env!("CARGO_PKG_VERSION"), " (Windows NT 10.0; Win64; x64)");
+pub const PLAIN_UA: &str = concat!("Osmium/", env!("CARGO_PKG_VERSION"), " (by hxypa; Windows NT 10.0; Win64; x64)");
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Hash)]
 pub enum Kind {
@@ -112,6 +118,9 @@ pub struct Job {
     /// Metadata saved after the first magnet lookup, so restarts don't wait for peers again.
     #[serde(default)]
     pub torrent_cache: Option<PathBuf>,
+    /// The file address a person unlocked in the solver window; skips the host's pages.
+    #[serde(default)]
+    pub direct: Option<String>,
 }
 
 fn push_hist(j: &mut Job, speed: f64) {
@@ -186,6 +195,20 @@ pub struct Settings {
     pub theme: Theme,
     pub opacity: f32,
     pub frosted: bool,
+    /// Look: how strong the gold/blue accents are (0 = pure black and white).
+    pub accent_strength: f32,
+    pub accent_a: [u8; 3],
+    pub accent_b: [u8; 3],
+    /// The faint coloured glow behind the window.
+    pub backdrop: bool,
+    /// Accent tint on a few buttons when the pointer is over them.
+    pub hover_accents: bool,
+    /// A font name from the list, or a path to a .ttf/.otf file.
+    pub font: String,
+    /// Text and controls size (1.0 = normal).
+    pub ui_zoom: f32,
+    /// Corner roundness (1.0 = normal, 0 = square).
+    pub roundness: f32,
     pub vt_api_key: String,
     pub vt_upload: bool,
     pub auto_scan: bool,
@@ -198,6 +221,8 @@ pub struct Settings {
     pub alt_to_hour: u32,
     pub auto_extract: bool,
     pub delete_archives_after_extract: bool,
+    /// After a good extract: "ask", "keep" or "delete" (to the Recycle Bin) the archive files.
+    pub archive_cleanup: String,
     pub sevenzip_path: Option<PathBuf>,
     pub close_to_tray: bool,
     pub minimize_to_tray: bool,
@@ -268,6 +293,14 @@ impl Default for Settings {
             default_media_format: MediaFormat::Best,
             theme: Theme::Dark,
             opacity: 0.9,
+            accent_strength: 1.0,
+            accent_a: [196, 176, 118],
+            accent_b: [116, 142, 176],
+            backdrop: true,
+            hover_accents: true,
+            font: "Consolas".into(),
+            ui_zoom: 1.0,
+            roundness: 1.0,
             frosted: true,
             vt_api_key: String::new(),
             vt_upload: false,
@@ -280,6 +313,7 @@ impl Default for Settings {
             alt_to_hour: 18,
             auto_extract: true,
             delete_archives_after_extract: false,
+            archive_cleanup: "ask".into(),
             sevenzip_path: None,
             close_to_tray: true,
             minimize_to_tray: false,
@@ -317,6 +351,15 @@ pub fn data_dir() -> PathBuf {
 
 pub fn is_portable() -> bool {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("portable.txt").exists() || d.join("osmium.portable").exists())).unwrap_or(false)
+}
+
+/// Archive files that were extracted successfully and could now be deleted.
+#[derive(Clone, Debug)]
+pub struct CleanupOffer {
+    pub title: String,
+    pub files: Vec<PathBuf>,
+    pub bytes: u64,
+    pub out: PathBuf,
 }
 
 /// A request to add one or more links.
@@ -508,6 +551,8 @@ pub struct Engine {
     pub open_report: AtomicBool,
     pub extracting: Mutex<HashMap<PathBuf, String>>,
     pub extract_errors: Mutex<HashMap<PathBuf, String>>,
+    /// Extracted archives waiting for "delete the leftovers?"
+    pub cleanup_offers: Mutex<Vec<CleanupOffer>>,
     pub update_available: Mutex<Option<crate::update::Available>>,
     pub rules_status: Mutex<String>,
 }
@@ -523,6 +568,7 @@ impl Engine {
         let defaults = Settings::default();
         if settings.update_repo.trim().is_empty() { settings.update_repo = defaults.update_repo; }
         if settings.rules_url.trim().is_empty() { settings.rules_url = defaults.rules_url; }
+        if settings.delete_archives_after_extract { settings.archive_cleanup = "delete".into(); settings.delete_archives_after_extract = false; }
         let mut jobs: Vec<Job> = std::fs::read(dd.join("jobs.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -568,6 +614,7 @@ impl Engine {
             open_report: AtomicBool::new(false),
             extracting: Mutex::new(HashMap::new()),
             extract_errors: Mutex::new(HashMap::new()),
+            cleanup_offers: Mutex::new(Vec::new()),
             update_available: Mutex::new(None),
             rules_status: Mutex::new(String::new()),
         })
@@ -909,6 +956,7 @@ impl Engine {
                     retries: 0,
                     headers: req.user_agent.iter().filter(|_| req.cookies.is_some()).map(|u| ("User-Agent".to_string(), u.clone())).collect(),
                     torrent_files: None,
+                    direct: None,
                     files_confirmed: false,
                     torrent_cache: None,
                 });
@@ -1046,6 +1094,31 @@ impl Engine {
         self.cancel_running(id);
     }
 
+    /// A person got past the host's check in the solver window: download the file they unlocked,
+    /// in the same row, with the cookies and browser name the host accepted.
+    pub fn apply_solved(&self, id: u64, url: String, cookies: String, user_agent: String, referer: String) {
+        self.update(id, |j| {
+            j.direct = Some(url);
+            if !cookies.is_empty() { j.cookies = Some(cookies); }
+            if !referer.is_empty() { j.referer = Some(referer); }
+            j.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("user-agent"));
+            if !user_agent.is_empty() { j.headers.push(("User-Agent".into(), user_agent)); }
+            j.retries = 0;
+            j.status = Status::Queued;
+        });
+        self.save();
+        self.request_repaint();
+    }
+
+    /// Downloads waiting for a person to pass a host's check (captcha, "app blocked", web page).
+    pub fn needs_person(&self) -> Vec<crate::solve::Task> {
+        self.jobs.lock().iter().filter(|j| needs_person(j)).map(|j| crate::solve::Task {
+            id: j.id,
+            url: j.source.split("#osmium-").next().unwrap_or(&j.source).to_string(),
+            name: j.name.clone(),
+        }).collect()
+    }
+
     pub fn resume_manual(&self, id: u64) {
         self.update(id, |j| j.retries = 0);
         self.resume(id);
@@ -1095,8 +1168,9 @@ impl Engine {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 let _ = std::fs::remove_file(util::part_path(p));
                 let _ = std::fs::remove_file(util::meta_path(p));
-                if delete_files && job.kind != Kind::Torrent {
-                    let _ = std::fs::remove_file(p);
+                if delete_files && job.kind != Kind::Torrent && p.exists() {
+                    // Recycle Bin first, so a wrong click can be undone.
+                    if !util::recycle(p) { let _ = std::fs::remove_file(p); }
                 }
             }
             me.save();
@@ -1133,7 +1207,51 @@ impl Engine {
                     }
                 }
             }
-            None => self.scan_job(id),
+            None => {
+                // A single archive: unpack it next to itself.
+                let is_archive = job.file_path.as_ref().is_some_and(|p| crate::extract::is_single_archive(p));
+                if job.kind == Kind::Http && is_archive && self.settings.lock().auto_extract {
+                    self.extract_file(id);
+                } else {
+                    self.scan_job(id);
+                }
+            }
+        }
+    }
+
+    /// Unpack one downloaded archive into a folder named after it.
+    pub fn extract_file(self: &Arc<Self>, id: u64) {
+        let Some(job) = self.get(id) else { return };
+        let Some(path) = job.file_path.clone() else { return };
+        let key = path.clone();
+        if self.extracting.lock().contains_key(&key) { return; }
+        self.extracting.lock().insert(key.clone(), "starting…".into());
+        let me = self.clone();
+        self.rt.spawn(async move {
+            let r = crate::extract::extract_single(&me, &path).await;
+            me.extracting.lock().remove(&key);
+            match r {
+                Ok((out, files)) => { me.extract_errors.lock().remove(&key); me.after_extract(&job.name, out, files); }
+                Err(e) => { me.extract_errors.lock().insert(key, short_err(&e)); }
+            }
+            me.scan_job(id);
+            me.request_repaint();
+        });
+    }
+
+    /// What to do with the archive files once their contents are out.
+    fn after_extract(self: &Arc<Self>, title: &str, out: PathBuf, files: Vec<PathBuf>) {
+        let files: Vec<PathBuf> = files.into_iter().filter(|f| f.exists()).collect();
+        if files.is_empty() { return; }
+        let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+        let mode = self.settings.lock().archive_cleanup.clone();
+        match mode.as_str() {
+            "keep" => {}
+            "delete" => { for f in &files { if !util::recycle(f) { let _ = std::fs::remove_file(f); } } }
+            _ => {
+                self.cleanup_offers.lock().push(CleanupOffer { title: title.to_string(), files, bytes, out });
+                crate::tray::notify(self, "Extracted", &format!("{title} is unpacked. Open Osmium to free up {} by deleting the archive files.", util::fmt_bytes(bytes)));
+            }
         }
     }
 
@@ -1172,10 +1290,13 @@ impl Engine {
         self.rt.spawn(async move {
             let r = crate::extract::extract_dir(&me, &dir).await;
             me.extracting.lock().remove(&dir);
-            if let Err(e) = r {
-                me.extract_errors.lock().insert(dir.clone(), short_err(&e));
-            } else {
-                me.extract_errors.lock().remove(&dir);
+            match r {
+                Err(e) => { me.extract_errors.lock().insert(dir.clone(), short_err(&e)); }
+                Ok(files) => {
+                    me.extract_errors.lock().remove(&dir);
+                    let title = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    me.after_extract(&title, dir.clone(), files);
+                }
             }
             me.scan_package(dir);
             me.request_repaint();
@@ -1210,6 +1331,14 @@ pub fn magnet_name(m: &str) -> Option<String> {
 }
 
 /// Turns library error chains into something a non-technical person can act on.
+/// A failed web download that only a person can unlock.
+pub fn needs_person(j: &Job) -> bool {
+    if !matches!(j.kind, Kind::Http) { return false; }
+    let Status::Failed(e) = &j.status else { return false };
+    let l = e.to_lowercase();
+    l.contains("captcha") || l.contains("browser") || l.contains("web page") || l.contains("blocks download apps")
+}
+
 pub fn short_err(e: &anyhow::Error) -> String {
     let raw = format!("{e:#}");
     let l = raw.to_lowercase();

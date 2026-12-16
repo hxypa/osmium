@@ -98,7 +98,7 @@ pub fn create(engine: Arc<Engine>, ctx: eframe::egui::Context) -> Option<Tray> {
             c2.request_repaint();
         }
     }));
-    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Osmium").with_menu_on_left_click(false);
+    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Osmium by hxypa").with_menu_on_left_click(false);
     if let Some(i) = icon_rgba() { b = b.with_icon(i); }
     b.build().ok().map(|icon| Tray { icon })
 }

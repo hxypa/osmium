@@ -24,6 +24,10 @@ struct AddBody {
 #[derive(Deserialize)]
 struct ScanBody { path: String }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SolvedBody { id: u64, url: String, cookies: String, user_agent: String, referer: String }
+
 /// Web pages always send an Origin header on cross-site POSTs; only accept browser
 /// extensions or local programs (no Origin) so random sites can't queue downloads.
 fn origin_ok(h: &HeaderMap) -> bool {
@@ -40,6 +44,7 @@ pub async fn run(engine: Arc<Engine>) {
         .route("/add", post(add))
         .route("/focus", post(focus))
         .route("/scan", post(scan))
+        .route("/solved", post(solved))
         .with_state(engine.clone());
     // After an update the old copy may still be closing: retry the port for a few seconds.
     let mut bound = tokio::net::TcpListener::bind(("127.0.0.1", port)).await;
@@ -82,6 +87,14 @@ async fn add(State(engine): State<Arc<Engine>>, headers: HeaderMap, Json(body): 
     *engine.pending_focus.lock() = true;
     engine.request_repaint();
     (StatusCode::OK, Json(serde_json::json!({"added": added, "rejected": rejected})))
+}
+
+/// From the solver window (a local program, never a web page).
+async fn solved(State(engine): State<Arc<Engine>>, headers: HeaderMap, Json(b): Json<SolvedBody>) -> StatusCode {
+    if headers.get("origin").is_some() || !b.url.starts_with("http") { return StatusCode::FORBIDDEN; }
+    if engine.get(b.id).is_none() { return StatusCode::NOT_FOUND; }
+    engine.apply_solved(b.id, b.url, b.cookies, b.user_agent, b.referer);
+    StatusCode::OK
 }
 
 async fn focus(State(engine): State<Arc<Engine>>, headers: HeaderMap) -> StatusCode {

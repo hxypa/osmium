@@ -12,6 +12,7 @@ mod tray;
 mod update;
 mod win;
 mod server;
+mod solve;
 mod torrent;
 mod ui;
 mod util;
@@ -38,6 +39,11 @@ fn main() {
         let path = std::path::PathBuf::from(args.get(1).cloned().unwrap_or_default());
         let r = rt.block_on(scan::scan(engine, path));
         println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+        return;
+    }
+    // `Osmium --solve <id> <url> <name> ...`: the solver window for hosts that want a person.
+    if args.first().map(|a| a == "--solve").unwrap_or(false) {
+        solve::run(solve::parse_args(&args[1..]), settings_port());
         return;
     }
     // `Osmium --scan-gui <file>` (e.g. from an Explorer "Scan with Osmium" entry) opens the report in the app.
@@ -77,7 +83,7 @@ fn main() {
 
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Osmium")
+            .with_title("Osmium by hxypa")
             .with_inner_size([1180.0, 720.0])
             .with_min_inner_size([820.0, 460.0])
             .with_drag_and_drop(true)

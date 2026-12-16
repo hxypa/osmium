@@ -62,10 +62,28 @@ pub fn find_archives(dir: &Path) -> Vec<PathBuf> {
     }).collect()
 }
 
-pub async fn extract_dir(engine: &Arc<Engine>, dir: &Path) -> Result<()> {
+/// A plain single-file archive (not one part of a set).
+pub fn is_single_archive(p: &Path) -> bool {
+    let n = p.file_name().map(|s| s.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    let multi = regex::Regex::new(r"(\.part\d+\.rar|\.\d{3})$").unwrap();
+    (n.ends_with(".zip") || n.ends_with(".7z") || n.ends_with(".rar")) && !multi.is_match(&n)
+}
+
+/// Unpack one archive into a folder named after it. Returns that folder and the archive files used.
+pub async fn extract_single(engine: &Arc<Engine>, archive: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let dir = archive.parent().context("no folder")?.to_path_buf();
+    let stem = archive.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "extracted".into());
+    let out = dir.join(stem);
+    extract_one(engine, archive, archive, &out, String::new()).await?;
+    Ok((out, vec![archive.to_path_buf()]))
+}
+
+/// Unpack every archive in a folder. Returns the archive files that were used.
+pub async fn extract_dir(engine: &Arc<Engine>, dir: &Path) -> Result<Vec<PathBuf>> {
     let archives = find_archives(dir);
     if archives.is_empty() { bail!("no archive to extract"); }
     let many = archives.len() > 1;
+    let mut used = Vec::new();
     for (i, a) in archives.iter().enumerate() {
         // Several separate archives (e.g. a game zip per platform) each get their own folder.
         let out = if many {
@@ -74,14 +92,17 @@ pub async fn extract_dir(engine: &Arc<Engine>, dir: &Path) -> Result<()> {
             dir.join(stem)
         } else { dir.to_path_buf() };
         extract_one(engine, dir, a, &out, if many { format!(" ({}/{})", i + 1, archives.len()) } else { String::new() }).await?;
+        used.extend(all_parts(dir, a));
     }
-    Ok(())
+    used.sort();
+    used.dedup();
+    Ok(used)
 }
 
-async fn extract_one(engine: &Arc<Engine>, dir: &Path, archive: &Path, out: &Path, label: String) -> Result<()> {
+async fn extract_one(engine: &Arc<Engine>, key: &Path, archive: &Path, out: &Path, label: String) -> Result<()> {
     let archive = archive.to_path_buf();
     let Some(sz) = find_7z(engine) else { bail!("7-Zip not found — install it from 7-zip.org or put 7z.exe next to Osmium.exe") };
-    let set = |s: String| { engine.extracting.lock().insert(dir.to_path_buf(), format!("{s}{label}")); engine.request_repaint(); };
+    let set = |s: String| { engine.extracting.lock().insert(key.to_path_buf(), format!("{s}{label}")); engine.request_repaint(); };
     set("extracting 0%".into());
     let mut cmd = tokio::process::Command::new(&sz);
     cmd.args(["x", "-y", "-bsp1", "-bso0", "-bse2", "-aoa"]).arg(format!("-o{}", out.display())).arg(&archive)
@@ -107,9 +128,6 @@ async fn extract_one(engine: &Arc<Engine>, dir: &Path, archive: &Path, out: &Pat
         let hint = if errs.contains("Missing volume") || errs.contains("Unexpected end") { " (a part is missing — check every part downloaded)" }
             else if errs.contains("Wrong password") { " (archive is password protected)" } else { "" };
         bail!("{line}{hint}");
-    }
-    if engine.settings.lock().delete_archives_after_extract {
-        for p in all_parts(dir, &archive) { let _ = std::fs::remove_file(p); }
     }
     Ok(())
 }
