@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Osmium",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Send downloads, video pages and file-host links to the Osmium download manager.",
   "permissions": ["contextMenus", "downloads", "cookies", "storage", "scripting", "activeTab", "notifications"],
   "host_permissions": ["<all_urls>"],

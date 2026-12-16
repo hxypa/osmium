@@ -79,7 +79,7 @@ pub async fn resolve(client: &reqwest::Client, link: &str) -> Result<Resolution>
     if h("wetransfer.com") || h("we.tl") { return sites::wetransfer(client, link).await; }
     if h("itch.io") && !h("img.itch.io") { return sites::itch(client, link).await; }
     if h("datanodes.to") { return sites::datanodes(client, link, hint).await; }
-    if ["send.cm", "send.now", "uploadrar.com", "usersdrive.com", "hexload.com", "ddownload.com", "dropapk.to", "drop.download", "filespayout.com", "uploadhaven.com", "katfile.com"].iter().any(|d| h(d)) {
+    if ["send.cm", "send.now", "uploadrar.com", "usersdrive.com", "hexload.com", "ddownload.com", "dropapk.to", "drop.download", "filespayout.com", "uploadhaven.com", "katfile.com", "filekeeper.net"].iter().any(|d| h(d)) {
         return sites::xfs(client, link, hint, &host).await;
     }
     if h("sourceforge.net") { return sites::sourceforge(client, link).await; }

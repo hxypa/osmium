@@ -515,10 +515,14 @@ pub struct Engine {
 impl Engine {
     pub fn new(rt: tokio::runtime::Handle) -> Arc<Self> {
         let dd = data_dir();
-        let settings: Settings = std::fs::read(dd.join("settings.json"))
+        let mut settings: Settings = std::fs::read(dd.join("settings.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // Settings saved by older versions left these blank, which turned updates off for good.
+        let defaults = Settings::default();
+        if settings.update_repo.trim().is_empty() { settings.update_repo = defaults.update_repo; }
+        if settings.rules_url.trim().is_empty() { settings.rules_url = defaults.rules_url; }
         let mut jobs: Vec<Job> = std::fs::read(dd.join("jobs.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())

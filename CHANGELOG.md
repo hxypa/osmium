@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.2
+
+- **Updates for older installs:** settings saved by earlier versions left the update source blank, so those copies never updated. A blank source now means the official one.
+- **filekeeper.net:** supported, using the same "free download" steps as send.cm and similar hosts.
+
 ## 0.3.1: tested on a real PC
 
 Fixes from testing every feature live on Windows.
