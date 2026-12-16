@@ -1499,7 +1499,7 @@ impl App {
             ui.label(raw(format!("{} is unpacked.", offer.title), 13.0, p.text));
             ui.add_space(2.0);
             let n = offer.files.len();
-            ui.label(mono(format!("the {n} archive file{} ({}) aren't needed any more.", if n == 1 { "" } else { "s" }, fmt_bytes(offer.bytes)), 12.0, p.dim));
+            ui.label(mono(if n == 1 { format!("the archive file ({}) isn't needed any more.", fmt_bytes(offer.bytes)) } else { format!("the {n} archive files ({}) aren't needed any more.", fmt_bytes(offer.bytes)) }, 12.0, p.dim));
             if ui.link(mono(format!("open {}", offer.out.display()), 11.0, p.faint)).on_hover_text("See what was unpacked").clicked() { reveal(&offer.out); }
             ui.add_space(8.0);
             ui.checkbox(&mut self.cleanup_remember, mono("always do this", 11.5, p.dim)).on_hover_text("Remember this answer. You can change it later in settings → repacks · extraction.");
