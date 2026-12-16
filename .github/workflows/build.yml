@@ -1,4 +1,4 @@
-name: Build Osmium for Windows
+name: Build and release Osmium for Windows
 
 on:
   push:
@@ -19,7 +19,7 @@ jobs:
       - name: Build
         run: cargo build --release
 
-      - name: Package (Osmium.exe + yt-dlp + ffmpeg + browser extension)
+      - name: Package (Osmium.exe + yt-dlp + ffmpeg + 7-Zip + browser extension)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/Osmium | Out-Null
@@ -30,7 +30,6 @@ jobs:
           Invoke-WebRequest https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ffmpeg.zip
           Expand-Archive ffmpeg.zip -DestinationPath ffmpeg
           Get-ChildItem -Recurse ffmpeg -Filter ffmpeg.exe | Select-Object -First 1 | Copy-Item -Destination dist/Osmium/
-          # 7-Zip (preinstalled on GitHub's Windows runners) for auto-extracting repacks
           Copy-Item "C:\Program Files\7-Zip\7z.exe","C:\Program Files\7-Zip\7z.dll" dist/Osmium/
           Compress-Archive -Path dist/Osmium -DestinationPath Osmium-windows-x64.zip
 
@@ -38,3 +37,22 @@ jobs:
         with:
           name: Osmium-windows-x64
           path: dist/Osmium
+
+      # Publish a release for each new version number in Cargo.toml (skipped if it already exists).
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = "v$ver"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            $notes = (Get-Content CHANGELOG.md -Raw)
+            $start = $notes.IndexOf("## $ver")
+            $end = $notes.IndexOf("`n## ", $start + 3)
+            if ($end -lt 0) { $end = $notes.Length }
+            $body = "Download **Osmium-windows-x64.zip**, unzip it, and read **START HERE.txt**.`n`n" + $notes.Substring($start, $end - $start)
+            Set-Content notes.md $body
+            gh release create $tag Osmium-windows-x64.zip --title "Osmium $ver" --notes-file notes.md
+          }
