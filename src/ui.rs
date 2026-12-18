@@ -1270,7 +1270,7 @@ impl App {
             egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                 ui.add(egui::TextEdit::multiline(&mut self.add_text).margin(egui::Margin::symmetric(8.0, 5.0))
                     .desired_rows(9).desired_width(f32::INFINITY).font(FontId::monospace(12.0))
-                    .hint_text(mono("https://fuckingfast.co/xxxx#Game.part01.rar\nhttps://fuckingfast.co/yyyy#Game.part02.rar\nmagnet:?xt=urn:btih:…\nhttps://youtu.be/…", 12.0, p.faint)));
+                    .hint_text(raw("https://example.com/file.zip\nhttps://host.example/files/Setup.part1.rar\nmagnet:?xt=urn:btih:…\nhttps://youtu.be/…", 12.0, p.faint)));
             });
             let links = extract_links(&self.add_text);
             let kinds: Vec<Option<Kind>> = links.iter().map(|l| classify(l, self.add_force_media)).collect();
@@ -1283,9 +1283,15 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if pill_button(ui, p, "clear", false).clicked() { self.add_text.clear(); }
                     if pill_button(ui, p, "paste", false).clicked() {
-                        if let Some(t) = self.clip.as_mut().and_then(|c| c.get_text().ok()) {
-                            if !self.add_text.is_empty() { self.add_text.push('\n'); }
-                            self.add_text.push_str(&t);
+                        let t = self.clip.as_mut().and_then(|c| c.get_text().ok()).unwrap_or_default();
+                        // Only add links that aren't in the box yet, so nothing shows up twice.
+                        let fresh: Vec<String> = extract_links(&t).into_iter().filter(|l| !self.add_text.contains(l.as_str())).collect();
+                        if fresh.is_empty() {
+                            let why = if extract_links(&t).is_empty() { "no links on the clipboard" } else { "those links are already here" };
+                            self.toast(why, false);
+                        } else {
+                            if !self.add_text.trim().is_empty() && !self.add_text.ends_with('\n') { self.add_text.push('\n'); }
+                            self.add_text.push_str(&fresh.join("\n"));
                         }
                     }
                 });
@@ -1337,7 +1343,10 @@ impl App {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let can = !links.is_empty();
-                let r = ui.add_enabled(can, egui::Button::new(mono(format!("download {}", links.len()), 12.5, p.bg.to_opaque())).fill(p.fill).rounding(Rounding::same(5.0 * p.round)));
+                // Always show the button; when there's nothing to add it's greyed out instead of vanishing.
+                let (label, fill, ink) = if can { (format!("download {}", links.len()), p.fill, p.bg.to_opaque()) } else { ("download".to_string(), p.line, p.faint) };
+                let r = ui.add_enabled(can, egui::Button::new(mono(label, 12.5, ink)).fill(fill).rounding(Rounding::same(5.0 * p.round)))
+                    .on_disabled_hover_text("Paste or type at least one link first");
                 if r.clicked() {
                     let pkg = if self.add_package.trim().is_empty() { suggestion.clone() } else { Some(self.add_package.trim().to_string()) };
                     let (n, rejected) = self.engine.add(AddRequest {

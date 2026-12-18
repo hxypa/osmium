@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use crate::util;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -509,9 +510,11 @@ pub fn suggest_package(links: &[String]) -> Option<String> {
         .filter(|l| classify(l, false) == Some(Kind::Http))
         .filter_map(|l| util::filename_from_fragment(l).or_else(|| util::filename_from_url(l)))
         .filter(|n| n.contains('.'))
-        .map(|n| util::package_name_from_file(&n))
         .collect();
-    if names.len() < 2 { return None; }
+    // The same file from two hosts is a mirror, not a package: need at least two different files.
+    let distinct: HashSet<&String> = names.iter().collect();
+    if distinct.len() < 2 { return None; }
+    let names: Vec<String> = names.iter().map(|n| util::package_name_from_file(n)).collect();
     let first = names[0].clone();
     if first == "download" || first.len() < 2 { return None; }
     let same = names.iter().filter(|n| **n == first).count();
@@ -1037,7 +1040,9 @@ impl Engine {
                     rejected.push(format!("{link} (already in list)"));
                     continue;
                 }
-                if req.skip_known && self.known(&link) {
+                // (The list is already locked here, so check it directly rather than through `known`.)
+                if req.skip_known && (self.history.lock().iter().any(|h| h.source == link)
+                    || existing.iter().any(|j| j.source == link && j.status == Status::Done)) {
                     rejected.push(format!("{link} (downloaded before)"));
                     continue;
                 }
@@ -1558,4 +1563,43 @@ pub fn short_err(e: &anyhow::Error) -> String {
     let s = match friendly { Some(f) => f.to_string(), None => raw };
     let s = s.lines().next().unwrap_or("").to_string();
     if s.chars().count() > 160 { s.chars().take(160).collect::<String>() + "…" } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_hint_only_for_real_parts() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Same file on two hosts is a mirror, not a package.
+        assert_eq!(suggest_package(&v(&["https://a.example/50mb.test", "https://b.example/50mb.test"])), None);
+        assert!(suggest_package(&v(&["https://a.example/Game.part1.rar", "https://a.example/Game.part2.rar"])).is_some());
+        assert_eq!(suggest_package(&v(&["https://a.example/one.zip", "https://a.example/two.iso"])), None);
+    }
+
+    /// Adding links must never lock up (it once waited on its own lock when skipping known links).
+    #[test]
+    fn add_does_not_freeze() {
+        let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let engine = Engine::new(rt.handle().clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let e = engine.clone();
+        std::thread::spawn(move || {
+            let r = e.add(AddRequest {
+                links: vec!["https://example.com/a.bin".into(), "https://mirror.example.net/a.bin".into()],
+                dir: Some(std::env::temp_dir().join("osmium-test-add")),
+                paused: true,
+                skip_known: true,
+                ..Default::default()
+            });
+            let _ = tx.send(r);
+        });
+        let (added, _) = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("add() froze");
+        // The same file name on two hosts becomes one download with a mirror.
+        assert_eq!(added, 1);
+        let j = engine.jobs.lock().iter().find(|j| j.name == "a.bin").cloned().unwrap();
+        assert_eq!(j.mirrors.len(), 1);
+        engine.jobs.lock().retain(|j| j.name != "a.bin");
+    }
 }

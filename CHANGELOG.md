@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.3
+
+- Fixed: Osmium could freeze when adding links with “skip links downloaded before” ticked.
+- Fixed: the package name no longer appears for the same file from two sites (that's a mirror, not a package).
+- Paste in the add window only adds links that aren't there yet, and tells you when the clipboard has none.
+- The download button stays visible (greyed out) when there are no links.
+- Neutral example links in the add box.
+
 ## 0.6.2
 
 - **Updates:** "check for updates now" now installs the new version by itself too (when nothing is downloading), as the banner says. Before, it only showed the banner.
