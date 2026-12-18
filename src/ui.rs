@@ -1465,7 +1465,11 @@ impl App {
                     engine.rt.spawn(async move {
                         { e.settings.lock().update_repo = repo; }
                         match crate::update::check(&e).await {
-                            Ok(Some(a)) => *e.update_available.lock() = Some(a),
+                            Ok(Some(a)) => {
+                                *e.update_available.lock() = Some(a);
+                                // Let the updater take it from here (installs when nothing is downloading).
+                                e.update_wake.notify_one();
+                            }
                             Ok(None) => *e.rules_status.lock() = "osmium is up to date".into(),
                             Err(err) => *e.rules_status.lock() = format!("update check failed: {err:#}"),
                         }

@@ -635,6 +635,8 @@ pub struct Engine {
     pub cleanup_offers: Mutex<Vec<CleanupOffer>>,
     pub update_available: Mutex<Option<crate::update::Available>>,
     pub update_error: Mutex<Option<String>>,
+    /// Wakes the updater early (after a manual "check for updates now").
+    pub update_wake: tokio::sync::Notify,
     pub ads: Mutex<Vec<Ad>>,
     pub history: Mutex<Vec<HistoryEntry>>,
     pub rules_status: Mutex<String>,
@@ -701,6 +703,7 @@ impl Engine {
             cleanup_offers: Mutex::new(Vec::new()),
             update_available: Mutex::new(None),
             update_error: Mutex::new(None),
+            update_wake: tokio::sync::Notify::new(),
             ads: Mutex::new(Vec::new()),
             history: Mutex::new(load_history()),
             rules_status: Mutex::new(String::new()),

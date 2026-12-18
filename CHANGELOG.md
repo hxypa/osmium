@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2
+
+- **Updates:** "check for updates now" now installs the new version by itself too (when nothing is downloading), as the banner says. Before, it only showed the banner.
+
 ## 0.6.1
 
 - **Wording:** the background glow setting describes your own accent colours, not just gold and blue.

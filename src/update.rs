@@ -172,7 +172,10 @@ pub async fn auto_loop(engine: Arc<Engine>) {
                 }
             }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)) => {}
+            _ = engine.update_wake.notified() => {}
+        }
     }
 }
 
