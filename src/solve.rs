@@ -32,6 +32,7 @@ pub fn to_args(tasks: &[Task]) -> Vec<String> {
 
 /// Same site = same last two labels of the host (good enough to tell a host's own
 /// pages from the ad networks that pop up over it).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn same_site(a: &str, b: &str) -> bool {
     let base = |u: &str| -> Option<String> {
         let h = url::Url::parse(u).ok()?.host_str()?.to_ascii_lowercase();
@@ -58,6 +59,7 @@ pub fn launch(tasks: &[Task]) {
 }
 
 /// Body sent back to the main window for each file the person unlocked.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn solved_body(id: u64, url: &str, cookies: &str, user_agent: &str, referer: &str) -> String {
     serde_json::json!({ "id": id, "url": url, "cookies": cookies, "user_agent": user_agent, "referer": referer }).to_string()
 }

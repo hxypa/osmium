@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.1
+
+- **Wording:** the background glow setting describes your own accent colours, not just gold and blue.
+- **Tidy-up:** small internal clean-ups. This is also the first release delivered through automatic updates.
+
 ## 0.6.0: installers, Linux, history
 
 **Install and update**
