@@ -1,5 +1,6 @@
-//! Local bridge on 127.0.0.1 for the browser extension and for a second Osmium launch
-//! (e.g. double-clicking a magnet link) to hand links to the running app.
+//! A private line on 127.0.0.1 between parts of Osmium: a second launch (e.g. double-clicking a
+//! magnet link) hands its links to the running app, and the solver window hands back unlocked files.
+//! Web pages can never use it: anything with an Origin header is refused.
 
 use crate::engine::{AddRequest, Engine};
 use axum::Json;
@@ -28,13 +29,9 @@ struct ScanBody { path: String }
 #[serde(default)]
 struct SolvedBody { id: u64, url: String, cookies: String, user_agent: String, referer: String }
 
-/// Web pages always send an Origin header on cross-site POSTs; only accept browser
-/// extensions or local programs (no Origin) so random sites can't queue downloads.
+/// Browsers always send an Origin header from web pages; only local programs (no Origin) get in.
 fn origin_ok(h: &HeaderMap) -> bool {
-    match h.get("origin").and_then(|v| v.to_str().ok()) {
-        None => true,
-        Some(o) => o.starts_with("chrome-extension://") || o.starts_with("moz-extension://") || o.starts_with("extension://"),
-    }
+    h.get("origin").is_none()
 }
 
 pub async fn run(engine: Arc<Engine>) {
@@ -55,11 +52,11 @@ pub async fn run(engine: Arc<Engine>) {
     }
     match bound {
         Ok(l) => {
-            *engine.bridge_status.lock() = format!("browser bridge on port {port}");
+            *engine.bridge_status.lock() = format!("ready on port {port}");
             let _ = axum::serve(l, app).await;
         }
         Err(e) => {
-            *engine.bridge_status.lock() = format!("browser bridge off ({e})");
+            *engine.bridge_status.lock() = format!("off ({e})");
         }
     }
 }
@@ -68,11 +65,7 @@ async fn add(State(engine): State<Arc<Engine>>, headers: HeaderMap, Json(body): 
     if !origin_ok(&headers) {
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "origin not allowed"})));
     }
-    let from_extension = headers.get("origin").is_some();
-    // Local file paths are only accepted from local programs, not from the browser.
-    let links: Vec<String> = body.urls.into_iter()
-        .filter(|u| !from_extension || u.contains("://") || u.starts_with("magnet:"))
-        .collect();
+    let links: Vec<String> = body.urls;
     let (added, rejected) = engine.add(AddRequest {
         links,
         package: body.package,
@@ -81,7 +74,6 @@ async fn add(State(engine): State<Arc<Engine>>, headers: HeaderMap, Json(body): 
         filename: body.filename,
         force_media: body.media,
         media_format: body.format,
-        user_agent: if from_extension { headers.get("user-agent").and_then(|v| v.to_str().ok()).map(String::from) } else { None },
         ..Default::default()
     });
     *engine.pending_focus.lock() = true;

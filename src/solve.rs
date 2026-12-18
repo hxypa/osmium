@@ -64,7 +64,7 @@ pub fn solved_body(id: u64, url: &str, cookies: &str, user_agent: &str, referer:
 
 #[cfg(not(windows))]
 pub fn run(tasks: Vec<Task>, _port: u16) {
-    // Elsewhere: fall back to the system browser and the extension.
+    // Without a built-in web view: use the system browser.
     for t in tasks { let _ = open_browser(&t.url); }
 }
 

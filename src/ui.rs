@@ -15,7 +15,7 @@ enum Filter { All, Active, Finished, Torrents, Media, Failed }
 enum ReportTarget { Job(u64), Package(PathBuf), Manual }
 
 #[derive(Clone, Copy, PartialEq)]
-enum GuideTab { Start, Repacks, Hosts, Torrents, Videos, Safety, VirusTotal, Help }
+enum GuideTab { Start, Multipart, Hosts, Torrents, Videos, Safety, VirusTotal, Help }
 
 pub struct App {
     engine: Arc<Engine>,
@@ -62,6 +62,11 @@ pub struct App {
     font_applied: String,
     cleanup_remember: bool,
     settings_ask_save: bool,
+    ad_offset: usize,
+    add_skip_known: bool,
+    history_open: bool,
+    history_search: String,
+    setup_step: usize,
     settings_close_requested: bool,
     zoom_applied: f32,
 }
@@ -105,8 +110,13 @@ impl App {
             collapsed: HashSet::new(),
             toast: None,
             report: None,
-            guide_open: first,
+            guide_open: false,
             guide_tab: GuideTab::Start,
+            add_skip_known: true,
+            history_open: false,
+            history_search: String::new(),
+            setup_step: 0,
+            ad_offset: 0,
             settings_ask_save: false,
             settings_close_requested: false,
             cleanup_remember: false,
@@ -225,7 +235,7 @@ pub fn cased(s: &str) -> String {
     let mode = TEXT_CASE.load(std::sync::atomic::Ordering::Relaxed);
     if mode == 0 { return s.to_string(); }
     let keep = |w: &str| { let w = w.trim_end_matches(['.', ',', ';', '!', '?']); w.chars().any(|c| c.is_uppercase()) || w.contains(['.', '/', '\\', '@', '_', ':']) && w.trim_end_matches(':').contains(['.', '/', '\\', '@', '_'])
-        || w == "osmium" || w == "hxypa" || w.starts_with('.') };
+        || w == "hxypa" || w.starts_with('.') };
     let mut out = String::with_capacity(s.len());
     let mut first_word = true;
     let mut word = String::new();
@@ -234,7 +244,7 @@ pub fn cased(s: &str) -> String {
         // Names with their own spelling.
         let fixed = match word.to_ascii_lowercase().trim_end_matches(['.', ',', ':', ';']) {
             "api" => Some("API"), "virustotal" => Some("VirusTotal"), "youtube" => Some("YouTube"),
-            "7-zip" => Some("7-Zip"), "yt-dlp" => Some("yt-dlp"), "ffmpeg" => Some("ffmpeg"), "md5" => Some("MD5"),
+            "7-zip" => Some("7-Zip"), "osmium" => Some("Osmium"), "osmium's" => Some("Osmium's"), "yt-dlp" => Some("yt-dlp"), "ffmpeg" => Some("ffmpeg"), "md5" => Some("MD5"),
             "kb/s" => Some("KB/s"), "url" => Some("URL"), "http" => Some("HTTP"), "ftp" => Some("FTP"), "github" => Some("GitHub"), "itch.io" => Some("itch.io"),
             _ => None,
         };
@@ -336,22 +346,24 @@ fn setting_tip(label: &str) -> Option<&'static str> {
         "keep seeding" => "Keep sharing finished torrents with others.",
         "torrent port" => "The network port torrents use. Change only if your router needs a specific one.",
         "video quality" => "Default quality for YouTube and other video sites.",
-        "bridge port" => "The local port the browser extension uses to reach Osmium. Change both together if something else uses it.",
+
         "explorer menu" => "Adds \"Scan with Osmium\" when you right-click a file in File Explorer.",
         "open links" => "Makes magnet links and .torrent files open in Osmium.",
         "update from" => "The GitHub project Osmium checks for new versions.",
+        "auto-update" => "Osmium checks for a new version every few hours and installs it when no download is running, then restarts itself.",
         "keep yt-dlp fresh" => "Updates the video downloader weekly so YouTube and others keep working.",
         "portable mode" => "Keep all settings next to Osmium.exe (for USB sticks) instead of in your user folder.",
         "alt limit KB/s" => "The slower speed used in slow mode, so games and calls stay smooth.",
         "on now" => "Turn slow mode on right now. You can also click the speed in the status bar.",
         "schedule" => "Turn slow mode on automatically between these hours every day.",
-        "auto-extract" => "Unpack .zip, .rar and .7z downloads (and repack parts) as soon as they finish.",
+        "auto-extract" => "Unpack .zip, .rar and .7z downloads (and multi-part archives) as soon as they finish.",
         "after extracting" => "What happens to the archive files once their contents are unpacked.",
         "7-zip" => "The program Osmium uses to unpack archives.",
         "api key" => "Your free VirusTotal key. With it, finished files are also checked by 70+ antivirus engines.",
         "auto-check" => "Check every finished download automatically.",
         "upload unknown" => "Send files VirusTotal has never seen for a fresh scan. Off by default for privacy.",
         "theme" => "Dark or light.",
+        "presets" => "Ready-made looks. Pick one, then fine-tune anything below.",
         "see-through" => "How much of your desktop shows through the window.",
         "frosted glass" => "Blurs whatever is behind the window (Windows 10/11).",
         "accents" => "The faint gold and blue touches. Slide to off for pure black and white.",
@@ -493,6 +505,7 @@ impl eframe::App for App {
                 self.confirm_remove = Some((ids, format!("{n} download{}", if n == 1 { "" } else { "s" })));
             }
             if !typing && i.consume_key(Modifiers::COMMAND, Key::A) { self.selected = self.order.iter().copied().collect(); }
+            if i.consume_key(Modifiers::COMMAND, Key::H) { self.history_open = !self.history_open; }
             if i.consume_key(Modifiers::NONE, Key::Escape) {
                 if self.confirm_remove.is_some() { self.confirm_remove = None; }
                 else if !self.selected.is_empty() && !self.add_open && !self.settings_open && self.report.is_none() && !self.guide_open { self.selected.clear(); }
@@ -594,22 +607,34 @@ impl eframe::App for App {
 
         // ---------------- toolbar
         egui::TopBottomPanel::top("tools").exact_height(40.0).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 6.0))).show(ctx, |ui| {
+            // Search and "when done" keep their place on the right; buttons fill the rest from the left.
             ui.horizontal_centered(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.search).id(self.search_id).hint_text(mono("search", 12.5, p.faint)).desired_width(150.0).font(FontId::monospace(12.5)).vertical_align(Align::Center).margin(egui::Margin::symmetric(8.0, 5.0))).on_hover_text("Find a download by name (Ctrl+F)");
+                    ui.add_space(4.0);
+                    let mut wd = *engine.when_done.lock();
+                    egui::ComboBox::from_id_salt("whendone").selected_text(mono(wd.label(), 12.0, if wd == WhenDone::Nothing { p.dim } else { p.text })).width(118.0).show_ui(ui, |ui| {
+                        for w in WhenDone::ALL { ui.selectable_value(&mut wd, w, mono(w.label(), 12.0, p.text)); }
+                    }).response.on_hover_text("What your PC does after every download finishes: nothing, sleep, shut down, or hide Osmium in the tray");
+                    *engine.when_done.lock() = wd;
+                    ui.label(mono("when done", 11.5, p.faint));
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if pill_button(ui, &p, "+ add links", true).on_hover_text("Paste any links: host links, magnets, YouTube…").clicked() { self.open_add(String::new()); }
-                if pill_button(ui, &p, "open .torrent", false).on_hover_text("Pick a .torrent file from your computer").clicked() {
+                if pill_button(ui, &p, "torrent…", false).on_hover_text("Open a .torrent file from your computer").clicked() {
                     if let Some(files) = rfd::FileDialog::new().add_filter("Torrent", &["torrent"]).pick_files() {
                         self.open_add(files.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join("\n"));
                     }
                 }
-                if pill_button(ui, &p, "scan a file", false).on_hover_text("Check any file or folder for malware").clicked() {
+                if pill_button(ui, &p, "history", false).on_hover_text("Everything you've downloaded, with totals and the fastest sites (Ctrl+H)").clicked() { self.history_open = true; }
+                if pill_button(ui, &p, "scan…", false).on_hover_text("Check any file on your computer for malware").clicked() {
                     if let Some(f) = rfd::FileDialog::new().pick_file() {
                         engine.scan_any(f);
                         self.report = Some(ReportTarget::Manual);
                     }
                 }
                 ui.label(mono("│", 13.0, p.line));
-                if pill_button(ui, &p, "resume all", false).on_hover_text("Start every paused download again (Ctrl+Shift+R)").clicked() { engine.resume_all(); }
-                if pill_button(ui, &p, "pause all", false).on_hover_text("Pause every download (Ctrl+Shift+P)").clicked() { engine.pause_all(); }
+                if theme::icon_button(ui, &p, Icon::Play, "Resume all (Ctrl+Shift+R)") { engine.resume_all(); }
+                if theme::icon_button(ui, &p, Icon::Pause, "Pause all (Ctrl+Shift+P)") { engine.pause_all(); }
                 let failed: Vec<u64> = jobs.iter().filter(|j| matches!(j.status, Status::Failed(_))).map(|j| j.id).collect();
                 let done_n = jobs.iter().filter(|j| j.status == Status::Done).count();
                 ui.menu_button(mono("clear ▾", 12.5, p.text), |ui| {
@@ -622,20 +647,12 @@ impl eframe::App for App {
                 }).response.on_hover_text("Tidy the list: remove finished or failed downloads");
                 let waiting = engine.needs_person();
                 if !waiting.is_empty() {
-                    let label = format!("solve {} waiting", waiting.len());
+                    let label = format!("solve {}", waiting.len());
                     if pill_button(ui, &p, &label, true).on_hover_text("These hosts want a person (a captcha or a check). One window walks you through them: do the check, press download, and the file comes back here.").clicked() {
                         crate::solve::launch(&waiting);
                     }
                 }
-                ui.label(mono("│", 13.0, p.line));
-                let mut wd = *engine.when_done.lock();
-                ui.label(mono("when done", 11.5, p.faint)).on_hover_text("What your PC does after every download finishes: nothing, sleep, shut down, or hide Osmium in the tray");
-                egui::ComboBox::from_id_salt("whendone").selected_text(mono(wd.label(), 12.0, if wd == WhenDone::Nothing { p.dim } else { p.text })).width(120.0).show_ui(ui, |ui| {
-                    for w in WhenDone::ALL { ui.selectable_value(&mut wd, w, mono(w.label(), 12.0, p.text)); }
-                });
-                *engine.when_done.lock() = wd;
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.search).margin(egui::Margin::symmetric(8.0, 5.0)).id(self.search_id).hint_text(mono("search downloads", 12.5, p.faint)).desired_width(ui.available_width().clamp(90.0, 200.0)).font(FontId::monospace(12.5)).vertical_align(Align::Center).margin(egui::Margin::symmetric(8.0, 5.0))).on_hover_text("Find a download by name (Ctrl+F)");
+                    });
                 });
             });
         });
@@ -646,17 +663,26 @@ impl eframe::App for App {
             egui::TopBottomPanel::top("update").exact_height(30.0).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 4.0))).show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.label(mono(format!("■ osmium {} is available", a.tag), 12.0, p.green));
+                    if let Some(err) = engine.update_error.lock().clone() {
+                        ui.label(mono(format!("update failed: {err}"), 11.0, p.red));
+                    }
                     if self.updating {
                         ui.label(mono("downloading update…", 11.5, p.dim));
+                    } else if !crate::update::can_install() {
+                        if pill_button(ui, &p, "get it", true).on_hover_text("Opens the download page").clicked() { ctx.open_url(egui::OpenUrl::new_tab(&a.url)); }
+                        if pill_button(ui, &p, "later", false).clicked() { self.update_dismissed = true; }
                     } else {
+                        if engine.settings.lock().auto_install_updates {
+                            ui.label(mono(if engine.busy() { "installs by itself when downloads finish" } else { "installing in a moment…" }, 11.0, p.faint));
+                        }
                         if pill_button(ui, &p, "install + restart", true).clicked() {
                             self.updating = true;
                             let e = engine.clone();
                             let a2 = a.clone();
                             engine.rt.spawn(async move {
                                 if let Err(err) = crate::update::install(&e, &a2).await {
-                                    *e.update_available.lock() = None;
-                                    *e.rules_status.lock() = format!("update failed: {err:#}");
+                                    *e.update_error.lock() = Some(format!("{err:#}"));
+                                    e.request_repaint();
                                 }
                             });
                         }
@@ -708,16 +734,14 @@ impl eframe::App for App {
                     let yt_ok = yt.starts_with("yt-dlp 2") || yt.contains("ffmpeg found");
                     ui.label(mono(if yt_ok { "videos: ready" } else if yt.contains("downloading") { "videos: updating…" } else { "videos: needs setup" }, 11.0, p.faint))
                         .on_hover_text(format!("YouTube and other video sites use yt-dlp and ffmpeg.\n{yt}"));
-                    sep(ui);
-                    let br = engine.bridge_status.lock().clone();
-                    ui.label(mono(if br.contains(" on port") { "extension: ready" } else { "extension: off" }, 11.0, p.faint))
-                        .on_hover_text(format!("The Osmium browser extension sends downloads from your browser to this app.\n{br}"));
                 });
             });
         });
 
         // ---------------- sidebar
-        egui::SidePanel::left("side").resizable(false).exact_width(196.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 16.0, right: 6.0, top: 10.0, bottom: 8.0 })).show(ctx, |ui| {
+        egui::SidePanel::left("side").resizable(false).exact_width(206.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 16.0, right: 12.0, top: 6.0, bottom: 8.0 })).show(ctx, |ui| {
+            // Scrolls only when the window is too short for everything.
+            egui::ScrollArea::vertical().id_salt("sidebar").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
             theme::boxed(ui, &p, "library", |ui| {
                 ui.set_width(ui.available_width());
                 for (f, name) in [(Filter::All, "all"), (Filter::Active, "active"), (Filter::Finished, "finished"), (Filter::Torrents, "torrents"), (Filter::Media, "media"), (Filter::Failed, "failed")] {
@@ -750,7 +774,7 @@ impl eframe::App for App {
                     if resp.on_hover_text(tip).clicked() { self.filter = f; }
                 }
             });
-            ui.add_space(14.0);
+            ui.add_space(6.0);
             theme::boxed(ui, &p, "safety", |ui| {
                 ui.set_width(ui.available_width());
                 let scanned: Vec<Verdict> = jobs.iter().filter_map(|j| j.scan.as_ref().map(|s| s.verdict)).chain(engine.pkg_scans.lock().values().map(|s| s.verdict)).collect();
@@ -759,20 +783,23 @@ impl eframe::App for App {
                 ui.label(mono(format!("{bad} need attention"), 12.0, if bad > 0 { p.red } else { p.dim }));
                 ui.label(mono(if settings.vt_api_key.is_empty() { "virustotal: not set" } else { "virustotal: on" }, 11.0, p.faint));
             });
-            ui.add_space(14.0);
+            ui.add_space(6.0);
             theme::boxed(ui, &p, "tips", |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(mono("copy links anywhere —\nosmium offers to grab\nthem.\n\ndrop a .torrent, a .txt\nof links, or any file\nto scan it.\n\ndrag across rows to\nselect several.", 10.5, p.faint));
+                ui.spacing_mut().item_spacing.y = 7.0;
+                for t in ["copy links anywhere and osmium offers to grab them.", "drop a .torrent, a .txt of links, or any file to scan it.", "drag across rows to select several."] {
+                    ui.add(egui::Label::new(mono(t, 10.5, p.dim)).wrap());
+                }
             });
-            // Version, pinned to the bottom of the sidebar.
-            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                ui.add_space(4.0);
-                ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 10.0, p.faint)).on_hover_text("Osmium version. Updates come from github.com/hxypa/osmium.");
+            ui.add_space(6.0);
+            self.sponsor_card(ui, &p, &engine);
+            ui.add_space(8.0);
+            ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 10.0, p.faint)).on_hover_text("Osmium version. Updates come from github.com/hxypa/osmium.");
             });
         });
 
         // ---------------- list
-        egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(egui::Margin { left: 10.0, right: 16.0, top: 10.0, bottom: 6.0 })).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 16.0, top: 17.0, bottom: 8.0 })).show(ctx, |ui| {
             let q = self.search.to_lowercase();
             let filtered: Vec<&Job> = jobs.iter()
                 .filter(|j| matches_filter(j, self.filter))
@@ -912,9 +939,11 @@ impl eframe::App for App {
         self.guide_window(ctx, &p);
         self.files_window(ctx, &p);
         self.cleanup_window(ctx, &p);
+        self.history_window(ctx, &p);
+        self.setup_window(ctx, &p);
         // Window × buttons: show the pointing hand like every other button.
         if let Some(pos) = ctx.pointer_hover_pos() {
-            for t in ["add downloads", "settings", "safety report", "guide", "choose files"] {
+            for t in ["add downloads", "settings", "safety report", "guide", "choose files", "history"] {
                 if let Some(r) = ctx.memory(|m| m.area_rect(egui::Id::new(t))) {
                     let close = Rect::from_min_max(Pos2::new(r.right() - 44.0, r.top()), Pos2::new(r.right(), r.top() + 46.0));
                     if close.contains(pos) { ctx.set_cursor_icon(CursorIcon::PointingHand); }
@@ -1140,17 +1169,22 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
             } else {
                 ui.vertical(|ui| { ui.add_space(4.0); theme::segmap(ui, p, &j.segs, frac, bw, 8.0, color); }).response.on_hover_text("connection map: each block is one connection");
             }
-            let pct = if j.total.is_some() || j.status == Status::Done { format!("{:>5.1}%", frac * 100.0) } else { "  ··· ".into() };
-            ui.add_sized([52.0, 18.0], egui::Label::new(mono(pct, 11.5, p.text)));
+            let pct = if j.total.is_some() || j.status == Status::Done { format!("{:>5.1}%", frac * 100.0) } else { "  ···".into() };
+            // Fixed-width, left-aligned columns, so every row lines up.
+            let cell = |ui: &mut egui::Ui, w: f32, t: RichText| {
+                ui.allocate_ui_with_layout(Vec2::new(w, 18.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(w); ui.add(egui::Label::new(t).truncate()); });
+            };
+            ui.add_space(6.0);
+            cell(ui, 58.0, mono(pct, 11.5, p.text));
             let size = match j.total {
                 Some(t) if j.status != Status::Done => format!("{} / {}", fmt_bytes(j.downloaded), fmt_bytes(t)),
                 Some(t) => fmt_bytes(t),
                 None if j.downloaded > 0 => fmt_bytes(j.downloaded),
                 None => "—".into(),
             };
-            ui.add_sized([150.0, 18.0], egui::Label::new(mono(size, 11.5, p.dim)));
-            ui.add_sized([86.0, 18.0], egui::Label::new(mono(fmt_speed(j.speed), 11.5, p.text)));
-            ui.add_sized([56.0, 18.0], egui::Label::new(mono(fmt_eta(j.eta_secs()), 11.5, p.faint)));
+            cell(ui, 170.0, raw(size, 11.5, p.dim));
+            cell(ui, 92.0, raw(fmt_speed(j.speed), 11.5, p.text));
+            cell(ui, 60.0, raw(fmt_eta(j.eta_secs()), 11.5, p.faint));
             if j.hist.len() > 2 && j.status.is_active() { theme::sparkline(ui, p, &j.hist, 60.0, 16.0); }
             let mut st = match &j.status { Status::Failed(_) => "failed".to_string(), s => s.label().to_lowercase() };
             if !j.detail.is_empty() { st = format!("{st} · {}", j.detail); }
@@ -1162,7 +1196,7 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
             ui.label(mono(format!("  └ {e}"), 11.0, p.red));
             let _ = e;
             // Sites that want a person (captcha, app blocking): solve it in Osmium's own window,
-            // or in the normal browser with the extension.
+            // or download it yourself in the normal browser.
             if crate::engine::needs_person(j) {
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
@@ -1171,7 +1205,7 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
                         actions.push(Action::Solve(j.id));
                     }
                     if ui.add(egui::Button::new(mono("open in browser ↗", 11.0, p.dim))).on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Opens the page in your normal browser. With the Osmium extension installed, the file comes back here.").clicked() {
+                        .on_hover_text("Opens the page in your normal browser to download it there yourself.").clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(j.source.split("#osmium-").next().unwrap_or(&j.source)));
                     }
                 });
@@ -1259,7 +1293,7 @@ impl App {
             ui.add_space(6.0);
             let suggestion = suggest_package(&links);
             egui::Grid::new("addgrid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(mono("package", 12.0, p.dim)).on_hover_text("All files go into one folder with this name. Perfect for multi-part repacks.");
+                ui.label(mono("package", 12.0, p.dim)).on_hover_text("All files go into one folder with this name. Handy for multi-part downloads.");
                 let hint = suggestion.clone().unwrap_or_else(|| "optional folder name".into());
                 ui.add(egui::TextEdit::singleline(&mut self.add_package).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono(hint, 12.0, p.faint)).desired_width(460.0).font(FontId::monospace(12.0)));
                 ui.end_row();
@@ -1291,6 +1325,13 @@ impl App {
                 }
             });
             ui.add_space(4.0);
+            let known = links.iter().filter(|l| self.engine.known(l)).count();
+            if known > 0 {
+                ui.horizontal(|ui| {
+                    ui.label(mono(format!("⚠ {known} of these {} downloaded before", if known == 1 { "was" } else { "were" }), 12.0, p.gold));
+                    ui.checkbox(&mut self.add_skip_known, mono("skip them", 12.0, p.dim)).on_hover_text("Leave out links you've already downloaded");
+                });
+            }
             ui.checkbox(&mut self.add_force_media, mono("treat every web link as a video page", 12.0, p.dim));
             ui.checkbox(&mut self.add_paused, mono("add paused", 12.0, p.dim));
             ui.add_space(8.0);
@@ -1301,7 +1342,7 @@ impl App {
                     let pkg = if self.add_package.trim().is_empty() { suggestion.clone() } else { Some(self.add_package.trim().to_string()) };
                     let (n, rejected) = self.engine.add(AddRequest {
                         links: links.clone(), package: pkg, dir: Some(self.add_dir.clone().into()),
-                        media_format: Some(self.add_fmt), force_media: self.add_force_media, paused: self.add_paused, ..Default::default()
+                        media_format: Some(self.add_fmt), force_media: self.add_force_media, paused: self.add_paused, skip_known: self.add_skip_known, ..Default::default()
                     });
                     // Remember this folder for next time.
                     {
@@ -1410,6 +1451,9 @@ impl App {
                     lab(ui, "explorer menu"); ui.checkbox(&mut d.explorer_menu, mono("add “Scan with Osmium” when you right-click a file", 11.0, p.faint)); ui.end_row();
                     lab(ui, "open links"); ui.checkbox(&mut d.default_handler, mono("open magnet links and .torrent files with Osmium", 11.0, p.faint)); ui.end_row();
                     lab(ui, "update from"); ui.add(egui::TextEdit::singleline(&mut d.update_repo).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("github owner/name", 11.0, p.faint)).desired_width(260.0).font(FontId::monospace(11.5))); ui.end_row();
+                    lab(ui, "auto-update");
+                    ui.checkbox(&mut d.auto_install_updates, mono(if crate::update::can_install() { "install new versions by itself when nothing is downloading" } else { "this copy can't update itself — get new versions from the website" }, 11.0, p.faint));
+                    ui.end_row();
                     lab(ui, "keep yt-dlp fresh"); ui.checkbox(&mut d.auto_update_tools, mono("update weekly so video sites keep working", 11.0, p.faint)); ui.end_row();
                     lab(ui, "portable mode");
                     ui.label(mono(if crate::engine::is_portable() { "on — settings live next to Osmium.exe" } else { "off — put an empty portable.txt next to Osmium.exe to turn on" }, 11.0, p.faint));
@@ -1437,20 +1481,29 @@ impl App {
                     lab(ui, "alt limit KB/s"); ui.add(egui::DragValue::new(&mut d.alt_limit_kbps).range(16..=10_000_000).speed(50)); ui.end_row();
                     lab(ui, "on now"); ui.checkbox(&mut d.alt_enabled, ""); ui.end_row();
                     lab(ui, "schedule");
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut d.alt_scheduled, mono("every day from", 11.0, p.faint));
-                        ui.add(egui::DragValue::new(&mut d.alt_from_hour).range(0..=23).suffix(":00"));
-                        ui.label(mono("to", 11.0, p.faint));
-                        ui.add(egui::DragValue::new(&mut d.alt_to_hour).range(0..=23).suffix(":00"));
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut d.alt_scheduled, mono("from", 11.0, p.faint));
+                            ui.add(egui::DragValue::new(&mut d.alt_from_hour).range(0..=23).suffix(":00"));
+                            ui.label(mono("to", 11.0, p.faint));
+                            ui.add(egui::DragValue::new(&mut d.alt_to_hour).range(0..=23).suffix(":00"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            for (i, day) in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].iter().enumerate() {
+                                let on = d.alt_days[i];
+                                if ui.selectable_label(on, mono(*day, 11.0, if on { p.text } else { p.faint })).on_hover_text("Click to include or skip this day").clicked() { d.alt_days[i] = !on; }
+                            }
+                        });
                     });
                     ui.end_row();
                 });
             });
             ui.add_space(12.0);
-            theme::boxed(ui, p, "repacks · extraction", |ui| {
+            theme::boxed(ui, p, "extraction", |ui| {
                 ui.set_width(ui.available_width());
                 egui::Grid::new("gex").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
-                    lab(ui, "auto-extract"); ui.checkbox(&mut d.auto_extract, mono("unpack .zip/.rar/.7z downloads and repack parts when they finish", 11.0, p.faint)); ui.end_row();
+                    lab(ui, "auto-extract"); ui.checkbox(&mut d.auto_extract, mono("unpack .zip/.rar/.7z downloads and multi-part archives when they finish", 11.0, p.faint)); ui.end_row();
                     lab(ui, "after extracting");
                     ui.horizontal(|ui| {
                         for (v, l, tip) in [("ask", "ask me", "Ask each time whether to delete the archive files"), ("delete", "delete archives", "Send the archive files to the Recycle Bin straight away to save space"), ("keep", "keep archives", "Leave the archive files where they are")] {
@@ -1472,6 +1525,13 @@ impl App {
                 ui.label(mono("changes here show up straight away; cancel undoes them", 10.5, p.faint));
                 ui.add_space(4.0);
                 egui::Grid::new("g2").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                    lab(ui, "presets");
+                    ui.horizontal_wrapped(|ui| {
+                        for pr in theme::PRESETS {
+                            if small(ui, p, mono(pr.name, 11.0, p.text)).on_hover_text(pr.about).clicked() { theme::apply_preset(d, pr); }
+                        }
+                    });
+                    ui.end_row();
                     lab(ui, "theme");
                     if theme::theme_toggle(ui, p, d.theme == Theme::Dark) { d.theme = if d.theme == Theme::Dark { Theme::Light } else { Theme::Dark }; }
                     ui.end_row();
@@ -1505,7 +1565,7 @@ impl App {
                         if small(ui, p, mono("default", 11.0, p.dim)).on_hover_text("Back to Osmium's black and white").clicked() { *bg = None; *ink = None; }
                     });
                     ui.end_row();
-                    lab(ui, "background glow"); ui.checkbox(&mut d.backdrop, mono("a faint gold-to-blue wash behind everything", 11.0, p.faint)); ui.end_row();
+                    lab(ui, "background glow"); ui.checkbox(&mut d.backdrop, mono("a faint wash of your accent colours behind everything", 11.0, p.faint)); ui.end_row();
                     lab(ui, "hover accents"); ui.checkbox(&mut d.hover_accents, mono("tint a few buttons when the pointer is over them", 11.0, p.faint)); ui.end_row();
                     lab(ui, "font");
                     ui.horizontal(|ui| {
@@ -1562,7 +1622,7 @@ impl App {
                 });
             });
             ui.add_space(12.0);
-            theme::boxed(ui, p, "torrents · media · browser", |ui| {
+            theme::boxed(ui, p, "torrents · videos", |ui| {
                 ui.set_width(ui.available_width());
                 egui::Grid::new("g4").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "keep seeding"); ui.checkbox(&mut d.seed_after_download, mono("share finished torrents back", 11.0, p.faint)); ui.end_row();
@@ -1572,7 +1632,6 @@ impl App {
                         for f in MediaFormat::ALL { ui.selectable_value(&mut d.default_media_format, f, f.label()); }
                     });
                     ui.end_row();
-                    lab(ui, "bridge port"); ui.add(egui::DragValue::new(&mut d.bridge_port).range(1024..=65535)).on_hover_text("Must match the browser extension. Restart after changing."); ui.end_row();
                 });
                 ui.horizontal(|ui| {
                     ui.label(mono(engine.ytdlp_status.lock().clone(), 11.0, p.dim));
@@ -1595,6 +1654,26 @@ impl App {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if pill_button(ui, p, "save", true).on_hover_text("Keep these settings").clicked() { save = true; }
+                if small(ui, p, mono("export…", 11.5, p.dim)).on_hover_text("Save all settings to a file, to back them up or move them to another PC. Your VirusTotal key is left out.").clicked() {
+                    if let Some(f) = rfd::FileDialog::new().set_file_name("osmium-settings.json").add_filter("Osmium settings", &["json"]).save_file() {
+                        let mut out = self.draft.clone();
+                        out.vt_api_key.clear();
+                        let ok = serde_json::to_string_pretty(&out).ok().and_then(|j| std::fs::write(&f, j).ok()).is_some();
+                        self.toast(if ok { "settings exported" } else { "couldn't save that file" }, ok);
+                    }
+                }
+                if small(ui, p, mono("import…", 11.5, p.dim)).on_hover_text("Load settings from a file you exported. Nothing changes until you press save.").clicked() {
+                    if let Some(f) = rfd::FileDialog::new().add_filter("Osmium settings", &["json"]).pick_file() {
+                        match std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<crate::engine::Settings>(&b).ok()) {
+                            Some(mut imported) => {
+                                if imported.vt_api_key.is_empty() { imported.vt_api_key = self.draft.vt_api_key.clone(); }
+                                self.draft = imported;
+                                self.toast("settings loaded — press save to keep them", true);
+                            }
+                            None => self.toast("that isn't an Osmium settings file", false),
+                        }
+                    }
+                }
                 if pill_button(ui, p, "cancel", false).on_hover_text("Close without saving").clicked() { cancel = true; }
                 if unsaved { ui.label(mono("● unsaved changes", 11.0, p.gold)); }
             });
@@ -1628,6 +1707,228 @@ impl App {
         }
     }
 
+    /// The sidebar card: sponsors and partner links from ads/ads.json, or a quiet note when there are none.
+    fn sponsor_card(&mut self, ui: &mut egui::Ui, p: &Pal, engine: &Arc<Engine>) {
+        let ads = engine.ads.lock().clone();
+        let fallback = crate::engine::Ad {
+            label: "support".into(),
+            title: cased("osmium is free"),
+            text: cased("if it saves you time, a star on github helps others find it."),
+            url: "https://github.com/hxypa/osmium".into(),
+            button: cased("star on github"),
+        };
+        let n = ads.len().max(1);
+        // Rotate every 40 seconds when there are several.
+        let i = ((self.started.elapsed().as_secs() / 40) as usize + self.ad_offset) % n;
+        let ad = ads.get(i).cloned().unwrap_or(fallback);
+        if n > 1 { ui.ctx().request_repaint_after(std::time::Duration::from_secs(5)); }
+        let label = if ad.label.trim().is_empty() { "sponsored".to_string() } else { ad.label.clone() };
+        let resp = theme::boxed(ui, p, &label, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.add(egui::Label::new(raw(ad.title.as_str(), 12.5, p.text)).wrap());
+            if !ad.text.is_empty() { ui.add(egui::Label::new(raw(ad.text.as_str(), 10.5, p.dim)).wrap()); }
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                if !ad.url.is_empty() {
+                    let b = if ad.button.trim().is_empty() { "learn more".to_string() } else { ad.button.clone() };
+                    if small(ui, p, mono(format!("{b} ↗"), 11.0, p.text)).on_hover_text(ad.url.clone()).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&ad.url));
+                    }
+                }
+                if n > 1 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if small(ui, p, mono("›", 12.0, p.dim)).on_hover_text("next").clicked() { self.ad_offset += 1; }
+                        ui.label(mono(format!("{}/{n}", i + 1), 10.0, p.faint));
+                    });
+                }
+            });
+        });
+        let _ = resp;
+    }
+
+    /// Everything downloaded so far: totals, a 14-day chart, the fastest sites and a searchable list.
+    fn history_window(&mut self, ctx: &egui::Context, p: &Pal) {
+        if !self.history_open { return; }
+        let mut open = true;
+        let hist = self.engine.history.lock().clone();
+        let now = crate::util::now_secs();
+        let day = 86_400u64;
+        let today_start = {
+            use chrono::{Local, TimeZone, Timelike};
+            let n = Local::now();
+            let mid = n.date_naive().and_hms_opt(0, 0, 0).unwrap();
+            Local.from_local_datetime(&mid).single().map(|d| d.timestamp() as u64).unwrap_or(now - (n.num_seconds_from_midnight() as u64))
+        };
+        let sum = |from: u64| hist.iter().filter(|h| h.finished >= from).map(|h| h.size).sum::<u64>();
+        let (t_day, t_week, t_all) = (sum(today_start), sum(today_start.saturating_sub(6 * day)), sum(0));
+        window("history", p).open(&mut open).default_width(720.0).default_height(560.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+            // Totals
+            ui.horizontal(|ui| {
+                for (label, v, n) in [("today", t_day, hist.iter().filter(|h| h.finished >= today_start).count()), ("last 7 days", t_week, hist.iter().filter(|h| h.finished >= today_start.saturating_sub(6 * day)).count()), ("all time", t_all, hist.len())] {
+                    egui::Frame::none().fill(p.card).stroke(Stroke::new(1.0_f32, p.line)).rounding(Rounding::same(6.0 * p.round)).inner_margin(egui::Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
+                        ui.set_min_width(150.0);
+                        ui.label(mono(label, 11.0, p.faint));
+                        ui.label(raw(fmt_bytes(v), 18.0, p.text));
+                        ui.label(mono(format!("{n} file{}", if n == 1 { "" } else { "s" }), 11.0, p.dim));
+                    });
+                }
+            });
+            ui.add_space(12.0);
+            // Last 14 days
+            ui.label(mono("last 14 days", 11.5, p.dim));
+            let days: Vec<u64> = (0..14).rev().map(|k| {
+                let from = today_start.saturating_sub(k * day);
+                hist.iter().filter(|h| h.finished >= from && h.finished < from + day).map(|h| h.size).sum()
+            }).collect();
+            let peak = days.iter().copied().max().unwrap_or(0).max(1);
+            let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 90.0), Sense::hover());
+            let w = r.width() / 14.0;
+            for (k, v) in days.iter().enumerate() {
+                let h = (*v as f32 / peak as f32) * (r.height() - 16.0);
+                let bar = Rect::from_min_max(Pos2::new(r.left() + k as f32 * w + 3.0, r.bottom() - 14.0 - h.max(1.0)), Pos2::new(r.left() + (k as f32 + 1.0) * w - 3.0, r.bottom() - 14.0));
+                theme::hgrad(ui.painter(), bar, theme::mix(p.fill, p.blue, 0.6), theme::mix(p.fill, p.gold, 0.6));
+                let hover = ui.rect_contains_pointer(bar.expand2(Vec2::new(0.0, 40.0)));
+                if hover {
+                    egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new(("histbar", k)), |ui| { ui.label(raw(fmt_bytes(*v), 12.0, p.text)); });
+                }
+                if k == 13 || k % 2 == 1 {
+                    let t = today_start.saturating_sub((13 - k as u64) * day) as i64;
+                    let lbl = chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%d").to_string()).unwrap_or_default();
+                    ui.painter().text(Pos2::new(bar.center().x, r.bottom() - 6.0), egui::Align2::CENTER_CENTER, lbl, FontId::monospace(9.5), p.faint);
+                }
+            }
+            ui.add_space(10.0);
+            // Fastest sites (average speed over downloads that took at least a few seconds)
+            let mut by_host: std::collections::HashMap<String, (u64, u64, usize)> = Default::default();
+            for h in hist.iter().filter(|h| h.secs >= 3 && h.size > 0) {
+                let e = by_host.entry(h.host.clone()).or_default();
+                e.0 += h.size; e.1 += h.secs; e.2 += 1;
+            }
+            let mut hosts: Vec<(String, f64, usize)> = by_host.into_iter().map(|(k, (b, t, n))| (k, b as f64 / t.max(1) as f64, n)).collect();
+            hosts.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            if !hosts.is_empty() {
+                ui.label(mono("fastest sites", 11.5, p.dim));
+                egui::Grid::new("hosts").num_columns(3).spacing([24.0, 4.0]).show(ui, |ui| {
+                    for (h, sp, n) in hosts.iter().take(5) {
+                        ui.label(raw(h.as_str(), 12.0, p.text));
+                        ui.label(raw(fmt_speed(*sp), 12.0, p.gold));
+                        ui.label(mono(format!("{n} file{}", if *n == 1 { "" } else { "s" }), 11.0, p.faint));
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(10.0);
+            }
+            // Searchable list
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.history_search).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("search history", 12.0, p.faint)).desired_width(260.0).font(FontId::monospace(12.0)));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if small(ui, p, mono("clear history", 11.0, p.dim)).on_hover_text("Forget the list. Your files stay where they are.").clicked() { self.engine.clear_history(); }
+                });
+            });
+            ui.add_space(6.0);
+            let q = self.history_search.to_lowercase();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let items: Vec<_> = hist.iter().rev().filter(|h| q.is_empty() || h.name.to_lowercase().contains(&q) || h.host.contains(&q)).take(500).collect();
+                if items.is_empty() { ui.label(mono(if hist.is_empty() { "nothing downloaded yet" } else { "no matches" }, 12.0, p.faint)); }
+                for h in items {
+                    ui.horizontal(|ui| {
+                        let when = chrono::DateTime::from_timestamp(h.finished as i64, 0).map(|d| d.with_timezone(&chrono::Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
+                        let cell = |ui: &mut egui::Ui, w: f32, t: RichText| -> egui::Response {
+                            ui.allocate_ui_with_layout(Vec2::new(w, 20.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(w); ui.add(egui::Label::new(t).truncate()) }).inner
+                        };
+                        cell(ui, 104.0, raw(when, 11.0, p.faint));
+                        cell(ui, 250.0, raw(h.name.as_str(), 12.0, p.text)).on_hover_text(h.path.display().to_string());
+                        cell(ui, 86.0, raw(fmt_bytes(h.size), 11.0, p.dim));
+                        cell(ui, 120.0, raw(h.host.as_str(), 11.0, p.faint));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if small(ui, p, mono("again", 11.0, p.dim)).on_hover_text("Download it again").clicked() { self.open_add(h.source.clone()); self.add_skip_known = false; }
+                            if h.path.exists() && small(ui, p, mono("show", 11.0, p.dim)).on_hover_text("Show in folder").clicked() { reveal(&h.path); }
+                        });
+                    });
+                    ui.add_space(2.0);
+                }
+            });
+        });
+        if !open { self.history_open = false; }
+    }
+
+    /// The welcome setup on first start: look, folder, and a few choices.
+    fn setup_window(&mut self, ctx: &egui::Context, p: &Pal) {
+        if self.engine.settings.lock().setup_done { return; }
+        let mut s = self.engine.settings.lock().clone();
+        let mut finish = false;
+        let step = self.setup_step;
+        window("welcome", p).resizable(false).collapsible(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.horizontal(|ui| {
+                theme::logo_tile(ui, p, 34.0);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.label(mono("welcome to osmium", 15.0, p.text));
+                    ui.label(theme::grad_text("by hxypa", 11.0, p.gold, p.blue));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(mono(format!("{} / 3", step + 1), 11.0, p.faint)); });
+            });
+            ui.add_space(12.0);
+            match step {
+                0 => {
+                    ui.label(mono("pick a look. you can change everything later in settings.", 12.0, p.dim));
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for pr in theme::PRESETS {
+                            if pill_button(ui, p, pr.name, false).on_hover_text(pr.about).clicked() { theme::apply_preset(&mut s, pr); }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(mono("text style", 12.0, p.dim));
+                        for (v, l) in [("lower", "lowercase"), ("title", "Title Case"), ("sentence", "Sentence case")] {
+                            if ui.selectable_label(s.text_case == v, RichText::new(l).family(FontFamily::Monospace).size(11.5).color(p.text)).clicked() { s.text_case = v.into(); }
+                        }
+                    });
+                }
+                1 => {
+                    ui.label(mono("where should downloads go?", 12.0, p.dim));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let mut d = s.download_dir.to_string_lossy().to_string();
+                        if ui.add(egui::TextEdit::singleline(&mut d).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(330.0).font(FontId::monospace(12.0))).changed() { s.download_dir = d.into(); }
+                        if pill_button(ui, p, "browse", false).clicked() {
+                            if let Some(f) = rfd::FileDialog::new().set_directory(&s.download_dir).pick_folder() { s.download_dir = f; }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.checkbox(&mut s.auto_extract, mono("unpack .zip / .rar / .7z downloads by themselves", 12.0, p.dim));
+                }
+                _ => {
+                    ui.label(mono("a few last choices", 12.0, p.dim));
+                    ui.add_space(6.0);
+                    let mut startup = s.start_with_os;
+                    if ui.checkbox(&mut startup, mono("start osmium when i log in", 12.0, p.dim)).changed() { s.start_with_os = startup; }
+                    ui.checkbox(&mut s.auto_install_updates, mono("install updates by themselves", 12.0, p.dim));
+                    ui.checkbox(&mut s.clipboard_watch, mono("offer to download links i copy", 12.0, p.dim));
+                    ui.checkbox(&mut s.auto_scan, mono("safety-check every finished download", 12.0, p.dim));
+                }
+            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                if step < 2 {
+                    if pill_button(ui, p, "next", true).clicked() { self.setup_step += 1; }
+                } else if pill_button(ui, p, "start using osmium", true).clicked() { finish = true; }
+                if step > 0 && pill_button(ui, p, "back", false).clicked() { self.setup_step -= 1; }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if small(ui, p, mono("skip", 11.0, p.faint)).on_hover_text("Keep the defaults").clicked() { finish = true; }
+                });
+            });
+        });
+        // After the welcome, open the short guide once.
+        if finish { s.setup_done = true; self.guide_open = true; self.guide_tab = GuideTab::Start; }
+        if finish || serde_json::to_string(&s).ok() != serde_json::to_string(&*self.engine.settings.lock()).ok() {
+            self.engine.apply_settings(s);
+        }
+    }
+
     /// "Unpacked — delete the archive files?"
     fn cleanup_window(&mut self, ctx: &egui::Context, p: &Pal) {
         let Some(offer) = self.engine.cleanup_offers.lock().first().cloned() else { return };
@@ -1641,7 +1942,7 @@ impl App {
             ui.label(mono(if n == 1 { format!("the archive file ({}) isn't needed any more.", fmt_bytes(offer.bytes)) } else { format!("the {n} archive files ({}) aren't needed any more.", fmt_bytes(offer.bytes)) }, 12.0, p.dim));
             if ui.link(mono(format!("open {}", offer.out.display()), 11.0, p.faint)).on_hover_text("See what was unpacked").clicked() { reveal(&offer.out); }
             ui.add_space(8.0);
-            ui.checkbox(&mut self.cleanup_remember, mono("always do this", 11.5, p.dim)).on_hover_text("Remember this answer. You can change it later in settings → repacks · extraction.");
+            ui.checkbox(&mut self.cleanup_remember, mono("always do this", 11.5, p.dim)).on_hover_text("Remember this answer. You can change it later in settings → extraction.");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if pill_button(ui, p, &format!("delete · free {}", fmt_bytes(offer.bytes)), true).on_hover_text("Moves the archive files to the Recycle Bin").clicked() { answer = Some(true); }
@@ -1775,7 +2076,7 @@ impl App {
                 }
             });
             ui.separator();
-            ui.label(mono("how to read this: crack/hacktool labels are normal for repacks from the official site. trojan, stealer, miner or ransom labels are not — delete those files.", 10.5, p.faint));
+            ui.label(mono("how to read this: a few engines flagging a file is common for harmless tools. trojan, stealer, miner or ransom labels from several engines are a real warning — delete the file.", 10.5, p.faint));
             if !r.vt_used {
                 ui.label(mono("no virustotal key? the “check on virustotal ↗” links open each file's scan in your browser — or add a free key in settings to have it done automatically.", 10.5, p.faint));
             }
@@ -1853,7 +2154,7 @@ impl App {
             theme::logo_prompt(ui, p, "--help");
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                for (t, n) in [(GuideTab::Start, "start"), (GuideTab::Repacks, "repacks"), (GuideTab::Hosts, "hosts"), (GuideTab::Torrents, "torrents"), (GuideTab::Videos, "videos"), (GuideTab::Safety, "safety"), (GuideTab::VirusTotal, "virustotal"), (GuideTab::Help, "help")] {
+                for (t, n) in [(GuideTab::Start, "start"), (GuideTab::Multipart, "multi-part"), (GuideTab::Hosts, "hosts"), (GuideTab::Torrents, "torrents"), (GuideTab::Videos, "videos"), (GuideTab::Safety, "safety"), (GuideTab::VirusTotal, "virustotal"), (GuideTab::Help, "help")] {
                     let sel = self.guide_tab == t;
                     if ui.add(egui::Button::new(mono(n, 12.0, if sel { p.bg.to_opaque() } else { p.dim })).fill(if sel { p.fill } else { Color32::TRANSPARENT })).clicked() { self.guide_tab = t; }
                 }
@@ -1867,18 +2168,18 @@ impl App {
                     ("3 · finish", "a ● safe / caution / danger badge appears when the check is done. click it for details."),
                     ("light/dark", "the sun/moon switch at the top flips the colours."),
                 ],
-                GuideTab::Repacks => &[
-                    ("what's a repack", "a game squeezed into smaller files. you download all the parts, then run its installer."),
-                    ("download", "on the repack page copy every link for one mirror (e.g. all fuckingfast links) and paste them into “add links”. osmium fills in the package name, so everything lands in one folder."),
-                    ("verify", "fitgirl repacks include an MD5 folder. osmium checks every file against it automatically — “checksums match” means nothing is broken."),
-                    ("install", "if the parts are .rar, open part1 with 7-zip or winrar and extract. then run setup.exe — the “run setup.exe” button appears when it's safe."),
-                    ("only official sites", "fake repack sites spread malware. fitgirl's only site is fitgirl-repacks.site."),
+                GuideTab::Multipart => &[
+                    ("what it is", "big downloads are often split into parts (part1, part2…). you need every part, then unpack the first one."),
+                    ("download", "copy all the part links and paste them into “add links”. osmium fills in a package name, so everything lands in one folder."),
+                    ("mirrors", "if a list has the same part on several hosts, paste them all: osmium keeps one download per part and switches host if one fails."),
+                    ("verify", "if the download includes an .md5 list, osmium checks every file against it — “checksums match” means nothing is broken."),
+                    ("unpack", "with auto-extract on, osmium unpacks the parts when the last one finishes, then offers to delete the archives to free space."),
                 ],
                 GuideTab::Hosts => &[
                     ("built in", "mega (files + folders) · gofile · mediafire · google drive · dropbox · onedrive · pixeldrain · fuckingfast · datanodes · buzzheavier · krakenfiles · 1fichier · wetransfer · itch.io · sourceforge · send.cm and other “free download” style hosts."),
                     ("folders", "paste a folder link (mega, gofile, mediafire, drive, pixeldrain list) and every file becomes its own download in one package."),
-                    ("itch.io", "paste the game's page. free and pay-what-you-want games download directly; files for your system are picked automatically. paid games: buy first, then use the extension on your download page."),
-                    ("any other site", "osmium tries the page's redirect, its free-download button, or the one download link it can find. if that fails, click download in your browser — the extension hands it over."),
+                    ("itch.io", "paste the game's page. free and pay-what-you-want games download directly; files for your system are picked automatically. paid games: buy first, then press “solve it here” and download from your library page."),
+                    ("any other site", "osmium tries the page's redirect, its free-download button, or the one download link it can find. if that fails, press “solve it here”: the page opens in a small window, you press download, and the file comes back to osmium."),
                     ("limits", "free hosts often allow only 1–2 connections or make you wait between files. osmium respects that (settings → file hosts)."),
                     ("fix it yourself", "settings → edit hosts.json: a tiny recipe can fix a host that changed, without a new version."),
                 ],
@@ -1893,12 +2194,11 @@ impl App {
                     ("any site", "paste a youtube (or 1000+ other sites) link. osmium uses yt-dlp, which installs itself."),
                     ("quality", "choose 4K/1080p/720p or mp3 in the add window. for 1080p+ and mp3 you need ffmpeg (included in the windows download)."),
                     ("playlists", "paste a playlist link to get every video."),
-                    ("browser", "the extension adds “download this page's video”."),
                 ],
                 GuideTab::Safety => &[
                     ("the badge", "safe/looks ok = fine. caution = read the note. danger = don't run it, delete it."),
                     ("virustotal", "add a free key in settings and every program is checked by 70+ antivirus engines."),
-                    ("false alarms", "cracks are often flagged as “hacktool”, “crack” or “riskware”. that's expected for repacks from the official site."),
+                    ("false alarms", "some harmless tools get labels like “riskware” or “hacktool”. if you trust where a file came from, that alone is not a reason to panic."),
                     ("real alarms", "“trojan”, “stealer”, “miner”, “ransom” labels, programs pretending to be videos (movie.mp4.exe), or scripts that switch off defender: delete them."),
                     ("scan anything", "drag any file onto the window or use “scan a file”."),
                 ],
@@ -1907,18 +2207,17 @@ impl App {
                     ("no key? still works", "every file in a safety report has a “check on virustotal ↗” link. it opens that file's results in your browser using only its fingerprint (hash) — nothing is uploaded."),
                     ("1 · make an account", "go to virustotal.com → “sign up” (top right). use any email, confirm it, sign in."),
                     ("2 · copy your key", "click your profile picture (top right) → “API key”. press the copy button next to the long code."),
-                    ("3 · paste it in osmium", "settings (gear icon) → “safety · virustotal” → paste into “api key” → save. the status bar now says “vt: on”."),
+                    ("3 · paste it in osmium", "settings (gear icon) → “safety · virustotal” → paste into “api key” → save. the status bar now says “virustotal: on”."),
                     ("limits", "free keys allow 4 checks a minute and about 500 a day — plenty for normal use. osmium waits automatically, so you never hit the limit."),
                     ("privacy", "with a key, osmium only sends fingerprints (hashes) of programs, not the files. “upload unknown” in settings is off by default — turn it on only if you're fine with unknown files becoming visible to security researchers."),
                     ("keep it private", "your key is like a password for your virustotal account: don't share it or post screenshots of it."),
                 ],
                 GuideTab::Help => &[
                     ("about", "osmium is made by hxypa. updates come from github.com/hxypa/osmium."),
-                    ("failed: web page", "the link opened a page, not a file. the host may be unsupported — use the browser extension on that page."),
+                    ("failed: web page", "the link opened a page, not a file. press “solve it here”, then press the page's download button."),
                     ("failed: HTTP 403/429", "the host is limiting you. wait a minute and retry, or lower connections per file to 1–2."),
                     ("slow", "raise connections per file (8–16) or download fewer things at once."),
                     ("resume", "pausing, closing or a crash never loses progress — press play or retry."),
-                    ("browser extension", "chrome/edge → extensions → developer mode → load unpacked → pick the browser-extension folder."),
                     ("shortcuts", "ctrl+v paste links · ctrl+n add · ctrl+f filter · ctrl+, settings · ctrl+shift+p pause all · ctrl+shift+r resume all · f1 guide · esc close · double-click a finished file to open it · right-click a download for speed limit / queue order."),
                 ],
             };
@@ -1956,7 +2255,7 @@ mod case_tests {
         set_text_case("sentence");
         assert_eq!(cased("3 of 5 files"), "3 of 5 files");
         assert_eq!(cased("remove from list"), "Remove from list");
-        assert_eq!(cased("copy links anywhere —\nosmium offers to grab\nthem.\n\ndrop a file"), "Copy links anywhere —\nosmium offers to grab\nthem.\n\nDrop a file");
+        assert_eq!(cased("copy links anywhere —\nosmium offers to grab\nthem.\n\ndrop a file"), "Copy links anywhere —\nOsmium offers to grab\nthem.\n\nDrop a file");
         set_text_case("lower");
         assert_eq!(cased("remove from list"), "remove from list");
     }

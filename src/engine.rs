@@ -121,6 +121,12 @@ pub struct Job {
     /// The file address a person unlocked in the solver window; skips the host's pages.
     #[serde(default)]
     pub direct: Option<String>,
+    /// The same file on other hosts; used one by one if the current host fails.
+    #[serde(default)]
+    pub mirrors: Vec<String>,
+    /// When the download first started (unix seconds), for average-speed stats.
+    #[serde(default)]
+    pub started_at: Option<u64>,
 }
 
 fn push_hist(j: &mut Job, speed: f64) {
@@ -131,6 +137,14 @@ fn push_hist(j: &mut Job, speed: f64) {
 }
 
 impl Job {
+    /// The site a download comes from, for stats ("mega.nz", "torrent", …).
+    pub fn kind_host(&self) -> String {
+        match self.kind {
+            Kind::Torrent => "torrent".into(),
+            _ => url::Url::parse(&self.source).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_else(|| "local".into()),
+        }
+    }
+
     pub fn progress(&self) -> f32 {
         match self.total {
             Some(t) if t > 0 => (self.downloaded as f64 / t as f64).min(1.0) as f32,
@@ -231,6 +245,11 @@ pub struct Settings {
     pub alt_scheduled: bool,
     pub alt_from_hour: u32,
     pub alt_to_hour: u32,
+    /// Which days slow mode's schedule applies (Monday first).
+    pub alt_days: [bool; 7],
+    /// The welcome setup has been completed.
+    #[serde(default)]
+    pub setup_done: bool,
     pub auto_extract: bool,
     pub delete_archives_after_extract: bool,
     /// After a good extract: "ask", "keep" or "delete" (to the Recycle Bin) the archive files.
@@ -252,6 +271,8 @@ pub struct Settings {
     /// GitHub "owner/name" to check for new Osmium releases.
     pub update_repo: String,
     pub auto_update_tools: bool,
+    /// Install new Osmium versions by itself when nothing is downloading.
+    pub auto_install_updates: bool,
     pub tools_checked: u64,
     /// Where to fetch shared host rules from (raw hosts.json URL). Empty = local rules only.
     pub rules_url: String,
@@ -330,6 +351,8 @@ impl Default for Settings {
             alt_scheduled: false,
             alt_from_hour: 9,
             alt_to_hour: 18,
+            alt_days: [true; 7],
+            setup_done: false,
             auto_extract: true,
             delete_archives_after_extract: false,
             archive_cleanup: "ask".into(),
@@ -347,6 +370,7 @@ impl Default for Settings {
             default_handler: false,
             update_repo: "hxypa/osmium".into(),
             auto_update_tools: true,
+            auto_install_updates: true,
             tools_checked: 0,
         }
     }
@@ -372,6 +396,41 @@ pub fn is_portable() -> bool {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("portable.txt").exists() || d.join("osmium.portable").exists())).unwrap_or(false)
 }
 
+/// One finished download, kept for history, stats and duplicate warnings.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct HistoryEntry {
+    pub name: String,
+    pub source: String,
+    /// Site it came from ("youtube.com", "torrent", …).
+    pub host: String,
+    pub size: u64,
+    pub path: PathBuf,
+    /// Unix seconds.
+    pub finished: u64,
+    /// How long it took, in seconds (0 if unknown).
+    pub secs: u64,
+}
+
+fn load_history() -> Vec<HistoryEntry> {
+    std::fs::read_to_string(data_dir().join("history.jsonl")).unwrap_or_default()
+        .lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// One entry in the sidebar's sponsor card, read from ads/ads.json in the project on GitHub.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Ad {
+    /// Small label above the card, e.g. "sponsored" or "affiliate".
+    pub label: String,
+    pub title: String,
+    pub text: String,
+    /// Where the card leads (https only).
+    pub url: String,
+    /// Button text, e.g. "learn more".
+    pub button: String,
+}
+
 /// Archive files that were extracted successfully and could now be deleted.
 #[derive(Clone, Debug)]
 pub struct CleanupOffer {
@@ -391,6 +450,8 @@ pub struct AddRequest {
     pub media_format: Option<MediaFormat>,
     pub force_media: bool,
     pub paused: bool,
+    /// Leave out links you've already downloaded before.
+    pub skip_known: bool,
     pub referer: Option<String>,
     pub cookies: Option<String>,
     pub filename: Option<String>,
@@ -573,6 +634,9 @@ pub struct Engine {
     /// Extracted archives waiting for "delete the leftovers?"
     pub cleanup_offers: Mutex<Vec<CleanupOffer>>,
     pub update_available: Mutex<Option<crate::update::Available>>,
+    pub update_error: Mutex<Option<String>>,
+    pub ads: Mutex<Vec<Ad>>,
+    pub history: Mutex<Vec<HistoryEntry>>,
     pub rules_status: Mutex<String>,
 }
 
@@ -636,6 +700,9 @@ impl Engine {
             extract_errors: Mutex::new(HashMap::new()),
             cleanup_offers: Mutex::new(Vec::new()),
             update_available: Mutex::new(None),
+            update_error: Mutex::new(None),
+            ads: Mutex::new(Vec::new()),
+            history: Mutex::new(load_history()),
             rules_status: Mutex::new(String::new()),
         })
     }
@@ -688,8 +755,16 @@ impl Engine {
         let me = self.clone();
         self.rt.spawn(async move {
             me.refresh_rules().await;
-            if let Ok(Some(a)) = crate::update::check(&me).await { *me.update_available.lock() = Some(a); me.request_repaint(); }
             crate::update::refresh_tools(&me).await;
+        });
+        self.rt.spawn(crate::update::auto_loop(self.clone()));
+        // Sponsor card entries: refreshed every few hours, so they can change without an update.
+        let me = self.clone();
+        self.rt.spawn(async move {
+            loop {
+                me.refresh_ads().await;
+                tokio::time::sleep(std::time::Duration::from_secs(4 * 3600)).await;
+            }
         });
         let me = self.clone();
         self.rt.spawn(async move {
@@ -734,8 +809,10 @@ impl Engine {
     fn alt_active_with(&self, s: &Settings) -> bool {
         if s.alt_enabled { return true; }
         if !s.alt_scheduled { return false; }
-        use chrono::Timelike;
-        let h = chrono::Local::now().hour();
+        use chrono::{Datelike, Timelike};
+        let now = chrono::Local::now();
+        if !s.alt_days[now.weekday().num_days_from_monday() as usize] { return false; }
+        let h = now.hour();
         let (a, b) = (s.alt_from_hour % 24, s.alt_to_hour % 24);
         if a <= b { h >= a && h < b } else { h >= a || h < b }
     }
@@ -765,6 +842,24 @@ impl Engine {
             }
         }
         self.request_repaint();
+    }
+
+    pub async fn refresh_ads(&self) {
+        let repo = self.settings.lock().update_repo.trim().trim_matches('/').to_string();
+        if repo.is_empty() { return; }
+        let url = format!("https://raw.githubusercontent.com/{repo}/main/ads/ads.json");
+        let Ok(r) = self.client.get(&url).send().await else { return };
+        let Ok(v) = r.error_for_status() else { return };
+        #[derive(Deserialize)]
+        struct File { #[serde(default)] ads: Vec<Ad> }
+        if let Ok(f) = v.json::<File>().await {
+            let ads: Vec<Ad> = f.ads.into_iter()
+                .filter(|a| !a.title.trim().is_empty() && (a.url.is_empty() || a.url.starts_with("https://")))
+                .map(|mut a| { a.title.truncate(60); a.text.truncate(160); a.label.truncate(20); a.button.truncate(20); a })
+                .take(10).collect();
+            *self.ads.lock() = ads;
+            self.request_repaint();
+        }
     }
 
     pub async fn refresh_rules(&self) {
@@ -939,6 +1034,19 @@ impl Engine {
                     rejected.push(format!("{link} (already in list)"));
                     continue;
                 }
+                if req.skip_known && self.known(&link) {
+                    rejected.push(format!("{link} (downloaded before)"));
+                    continue;
+                }
+                // The same file listed on several hosts: keep one download, the rest are fallbacks.
+                if kind == Kind::Http {
+                    if let Some(name) = util::filename_from_fragment(&link).or_else(|| util::filename_from_url(&link)).filter(|n| n.contains('.')) {
+                        if let Some(first) = new_jobs.iter_mut().find(|j: &&mut Job| j.kind == Kind::Http && j.name.eq_ignore_ascii_case(&name)) {
+                            first.mirrors.push(link);
+                            continue;
+                        }
+                    }
+                }
                 let name = match kind {
                     Kind::Torrent if link.starts_with("magnet:") => magnet_name(&link).unwrap_or_else(|| "Magnet link".into()),
                     Kind::Torrent => Path::new(&link).file_name().map(|s| s.to_string_lossy().to_string())
@@ -977,6 +1085,8 @@ impl Engine {
                     headers: req.user_agent.iter().filter(|_| req.cookies.is_some()).map(|u| ("User-Agent".to_string(), u.clone())).collect(),
                     torrent_files: None,
                     direct: None,
+                    mirrors: Vec::new(),
+                    started_at: None,
                     files_confirmed: false,
                     torrent_cache: None,
                 });
@@ -1012,6 +1122,7 @@ impl Engine {
                 if slots == 0 { break; }
                 if j.status == Status::Queued && !running.contains_key(&j.id) {
                     j.status = Status::Resolving;
+                    if j.started_at.is_none() { j.started_at = Some(util::now_secs()); }
                     ids.push(j.id);
                     slots -= 1;
                 }
@@ -1059,6 +1170,7 @@ impl Engine {
                             else if pkg_done { crate::tray::notify(&me, "Package finished", j.package.as_deref().unwrap_or("")); }
                         }
                         me.update(id, |j| j.retries = 0);
+                        if let Some(j) = me.get(id) { me.record_history(&j); }
                         if me.settings.lock().auto_scan { me.after_done(id); }
                     }
                     Err(e) if format!("{e}") == crate::torrent::AWAIT_FILES => {
@@ -1071,6 +1183,24 @@ impl Engine {
                         let permanent = ["web page", "404", "not found", "disk space", "removed", "rejected", "not supported", "isn't installed", "certificate", "couldn't find that website", "bought", "purchase", "password", "captcha", "premium", "private", "not shared", "quota", "must wait", "blocked", "blocks download apps"].iter().any(|w| msg.to_lowercase().contains(w));
                         let max = me.settings.lock().auto_retry;
                         let tries = me.get(id).map(|j| j.retries).unwrap_or(0);
+                        // Out of luck on this host: try the same file from the next mirror.
+                        if (permanent || tries >= max) && me.get(id).is_some_and(|j| !j.mirrors.is_empty()) {
+                            me.update(id, |j| {
+                                let next = j.mirrors.remove(0);
+                                let host = url::Url::parse(&next).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+                                j.source = next;
+                                j.direct = None;
+                                j.retries = 0;
+                                j.downloaded = 0;
+                                j.segs.clear();
+                                j.status = Status::Queued;
+                                j.detail = format!("{} failed ({msg}); trying {host}", j.kind_host());
+                            });
+                            me.save();
+                            me.schedule();
+                            me.request_repaint();
+                            return;
+                        }
                         me.update(id, |j| {
                             j.status = Status::Failed(msg.clone());
                             j.speed = 0.0;
@@ -1196,6 +1326,45 @@ impl Engine {
             me.save();
         });
         self.mark_dirty();
+    }
+
+    /// Remember a finished download (for history, stats and duplicate warnings).
+    pub fn record_history(&self, j: &Job) {
+        let now = util::now_secs();
+        let e = HistoryEntry {
+            name: j.name.clone(),
+            source: j.source.clone(),
+            host: j.kind_host(),
+            size: j.total.unwrap_or(j.downloaded),
+            path: j.file_path.clone().unwrap_or_else(|| j.dir.clone()),
+            finished: now,
+            secs: j.started_at.map(|s| now.saturating_sub(s)).unwrap_or(0),
+        };
+        if let Ok(line) = serde_json::to_string(&e) {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("history.jsonl")) {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+        self.history.lock().push(e);
+    }
+
+    /// Have we downloaded this link before (finished in the list or in history)?
+    pub fn known(&self, link: &str) -> bool {
+        let l = link.trim();
+        self.history.lock().iter().any(|h| h.source == l)
+            || self.jobs.lock().iter().any(|j| j.source == l && j.status == Status::Done)
+    }
+
+    pub fn clear_history(&self) {
+        self.history.lock().clear();
+        let _ = std::fs::remove_file(data_dir().join("history.jsonl"));
+    }
+
+    /// Anything downloading, waiting or unpacking right now?
+    pub fn busy(&self) -> bool {
+        self.jobs.lock().iter().any(|j| matches!(j.status, Status::Queued | Status::Resolving | Status::Downloading))
+            || !self.extracting.lock().is_empty()
     }
 
     pub fn pause_all(&self) {
@@ -1377,7 +1546,7 @@ pub fn short_err(e: &anyhow::Error) -> String {
     } else if l.contains("http 429") || l.contains("429 too many") {
         Some("host says too many requests: wait a minute or use fewer connections")
     } else if l.contains("http 403") || l.contains("403 forbidden") {
-        Some("host refused access (403): link expired or needs the browser extension")
+        Some("host refused access (403): the link expired, or press “solve it here” to open it")
     } else if l.contains("http 404") || l.contains("404 not found") {
         Some("file not found on the server (404): link is dead")
     } else if l.contains("http 5") {

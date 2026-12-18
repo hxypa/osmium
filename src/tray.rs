@@ -145,6 +145,7 @@ pub fn notify(engine: &Engine, title: &str, body: &str) {
 /// Rounded window corners. Windows 11 rounds the real window (smooth, and the frosted blur follows it);
 /// on Windows 10 the window is clipped to a rounded shape instead. Maximized windows stay square.
 pub fn round_corners(maximized: bool, width: i32, height: i32, roundness: f32) {
+    let _ = roundness;
     let h = HWND.load(Ordering::Relaxed);
     if h == 0 { return; }
     #[cfg(windows)]

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Osmium AppImage entry point: bundled tools (yt-dlp, ffmpeg, 7zz) sit next to the program.
+HERE="$(dirname "$(readlink -f "$0")")"
+export PATH="$HERE/usr/bin:$PATH"
+exec "$HERE/usr/bin/Osmium" "$@"

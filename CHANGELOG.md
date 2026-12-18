@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.0: installers, Linux, history
+
+**Install and update**
+- **Windows installer:** Osmium-Setup-x64.exe installs for your user (no admin prompt), with a Start menu entry, an optional desktop shortcut, an option to start with Windows, and a proper uninstaller. The uninstaller removes Osmium's Explorer menu and link handlers, and asks before deleting your settings.
+- **Linux:** a new AppImage build, with yt-dlp, ffmpeg and 7-Zip included.
+- **Automatic updates:** Osmium checks every few hours and installs new versions by itself when nothing is downloading, then restarts. Turn it off in settings → auto-update.
+
+**New**
+- **Welcome setup:** three quick screens on first start for look, download folder and a few choices.
+- **History and stats** (toolbar → history, or Ctrl+H): totals for today, the week and all time, a 14-day chart, your fastest sites, and a searchable list with "show" and "download again".
+- **Downloaded before?** The add window warns about links you've already downloaded, and skips them unless you say otherwise.
+- **Mirrors:** paste the same file from several hosts and Osmium keeps one download per file. If a host fails, it switches to the next.
+- **Slow mode by weekday:** pick which days the schedule applies.
+- **Export and import settings** from the settings window. Your VirusTotal key is left out of exports.
+- **Seven looks:** osmium, midnight, terminal, ember, mono, paper and sepia.
+- **Sponsor card** in the sidebar, filled from ads/ads.json in this repository, so it can change without an update. With nothing in it, the card asks people to star the project.
+- **Website** with download buttons: hxypa.github.io/osmium.
+
+**Changed**
+- **The browser extension is gone.** Hosts that need a person use the built-in solver window instead.
+- **Neutral wording:** no more text aimed at game repacks. Multi-part downloads, checksum lists and unpacking work as before, for any download.
+- **Alignment:** sidebar boxes share the same margins and never clip their titles. Row columns line up. The toolbar keeps search and "when done" on the right, with shorter labels and icon buttons for pause all and resume all. History columns line up too.
+- **Osmium** is capitalised properly in Title Case and Sentence case.
+
 ## 0.5.1
 
 - **File associations:** turning off "open links" no longer leaves .torrent files pointing at a missing handler, and never removes a magnet handler that belongs to another app.

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Osmium — the download manager by hxypa</title>
+<meta name="description" content="Osmium is a free download manager for Windows and Linux: fast downloads, file hosts, torrents and videos, each checked for malware. By hxypa.">
+<link rel="icon" href="icon.png">
+<style>
+  :root {
+    --bg: #0d0e10; --card: #17181c; --line: #2a2b30; --text: #e8e8ea; --dim: #9a9ba1; --faint: #66676d;
+    --gold: #c4b076; --blue: #748eb0;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #eeede9; --card: #f8f7f4; --line: #d4d2cd; --text: #18191c; --dim: #4c4d52; --faint: #7a7a7e; --gold: #a0843e; --blue: #48648c; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 15px/1.6 Consolas, "Cascadia Mono", "SF Mono", Menlo, monospace;
+    background-image: radial-gradient(1100px 600px at 0% 0%, color-mix(in srgb, var(--blue) 14%, transparent), transparent),
+                      radial-gradient(1100px 600px at 100% 100%, color-mix(in srgb, var(--gold) 12%, transparent), transparent);
+    background-attachment: fixed;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 56px 24px 40px; }
+  header { display: flex; align-items: center; gap: 18px; }
+  .tile { width: 64px; height: 64px; border: 2px solid var(--text); border-radius: 6px; position: relative; display: grid; place-items: center; font-size: 26px; }
+  .tile small { position: absolute; font-size: 9px; }
+  .tile .n { top: 3px; left: 5px; color: var(--dim); }
+  .tile .m { bottom: 3px; color: var(--gold); }
+  h1 { font-size: 34px; letter-spacing: 0.4em; font-weight: 400; margin: 0; }
+  .by { background: linear-gradient(90deg, var(--gold), var(--blue)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { font-size: 18px; color: var(--dim); margin: 28px 0 32px; max-width: 640px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; }
+  a.btn { display: inline-flex; flex-direction: column; padding: 14px 22px; border-radius: 8px; text-decoration: none; border: 1px solid var(--line); color: var(--text); background: var(--card); transition: border-color .15s, transform .15s; }
+  a.btn:hover { border-color: var(--gold); transform: translateY(-1px); }
+  a.btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); }
+  a.btn.primary:hover { border-color: var(--blue); }
+  a.btn b { font-weight: 600; }
+  a.btn span { font-size: 12px; opacity: .7; }
+  .shot { margin: 44px 0 8px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,.35); }
+  .shot img { display: block; width: 100%; height: auto; }
+  h2 { font-size: 13px; letter-spacing: .18em; text-transform: uppercase; color: var(--faint); font-weight: 400; margin: 56px 0 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 18px 20px; }
+  .card b { display: block; margin-bottom: 4px; }
+  .card p { margin: 0; color: var(--dim); font-size: 14px; }
+  ol { color: var(--dim); padding-left: 22px; }
+  ol li { margin: 6px 0; }
+  ol b { color: var(--text); font-weight: 400; }
+  footer { margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--faint); font-size: 13px; display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+  footer a { color: var(--dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="tile"><small class="n">76</small>Os<small class="m">hxypa</small></div>
+    <div>
+      <h1>osmium</h1>
+      <div class="by">by hxypa</div>
+    </div>
+  </header>
+
+  <p class="lead">One quiet app for every download. Fast files, file hosts, torrents and videos, each checked for malware when it lands. Free.</p>
+
+  <div class="buttons">
+    <a class="btn primary" href="https://github.com/hxypa/osmium/releases/latest/download/Osmium-Setup-x64.exe"><b>Download for Windows</b><span>installer · Windows 10 and 11</span></a>
+    <a class="btn" href="https://github.com/hxypa/osmium/releases/latest/download/Osmium-linux-x86_64.AppImage"><b>Download for Linux</b><span>AppImage · x86-64</span></a>
+    <a class="btn" href="https://github.com/hxypa/osmium/releases/latest"><b>All downloads</b><span>portable zip · changelog</span></a>
+  </div>
+
+  <div class="shot"><img src="screenshot.png" alt="Osmium in dark mode" width="1180" height="720"></div>
+
+  <h2>What it does</h2>
+  <div class="grid">
+    <div class="card"><b>Fast downloads</b><p>Up to 32 connections per file. Pauses, crashes and reboots never lose progress.</p></div>
+    <div class="card"><b>File hosts</b><p>MEGA, Google Drive, MediaFire, Gofile, Dropbox, pixeldrain and many more. Folder links become one tidy package.</p></div>
+    <div class="card"><b>Mirrors</b><p>Paste the same file from several hosts: if one fails, Osmium quietly switches to the next.</p></div>
+    <div class="card"><b>Captchas, handled</b><p>Hosts that want a person open in a small window. Tick the box, press download, done.</p></div>
+    <div class="card"><b>Torrents and videos</b><p>Magnets and .torrent files with a file picker. YouTube and 1000+ sites, from 4K to MP3.</p></div>
+    <div class="card"><b>Safety check</b><p>Every finished file gets a plain verdict. Add a free VirusTotal key for 70+ antivirus engines.</p></div>
+    <div class="card"><b>Unpacks itself</b><p>.zip, .rar and .7z unpack when they finish, then Osmium offers to delete the archives to free space.</p></div>
+    <div class="card"><b>History and stats</b><p>Everything you've downloaded, daily totals and your fastest sites, plus a warning before downloading something twice.</p></div>
+    <div class="card"><b>Yours to style</b><p>Seven looks to start from, your own colours, font, text size and corners. Updates install themselves.</p></div>
+  </div>
+
+  <h2>Get started</h2>
+  <ol>
+    <li><b>Windows:</b> run the installer. <b>Linux:</b> make the AppImage executable and open it.</li>
+    <li>Pick a look and a download folder in the short welcome.</li>
+    <li>Press <b>+ add links</b>, or just copy a link. Osmium notices.</li>
+  </ol>
+
+  <footer>
+    <span>© 2026 hxypa · MIT License · only download what you have the right to.</span>
+    <span><a href="https://github.com/hxypa/osmium">source on GitHub</a> · <a href="https://github.com/hxypa/osmium/blob/main/CHANGELOG.md">changelog</a></span>
+  </footer>
+</div>
+</body>
+</html>

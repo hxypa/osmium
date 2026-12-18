@@ -155,7 +155,7 @@ pub async fn run(ctl: &JobCtl) -> Result<()> {
         if let Some(h) = &resolved.hoster {
             bail!("{h} returned a web page instead of the file (link expired or limit reached)");
         }
-        bail!("link opens a web page, not a file (this host isn't supported yet; try sending it from the browser extension)");
+        bail!("link opens a web page, not a file — press “solve it here” to open it and press download");
     }
 
     let path = match job.file_path.clone() {

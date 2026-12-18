@@ -137,12 +137,13 @@ pub fn reveal(path: &Path) {
 }
 
 /// Guess a package (folder) name from a multi-part filename like
-/// `Game_--_fitgirl-repacks.site_--_.part01.rar` → `Game`.
+/// `Name_--_example.site_--_.part01.rar` → `Name`.
 pub fn package_name_from_file(name: &str) -> String {
     let mut n = name.to_string();
     let re = regex::Regex::new(r"(?i)(\.part\d+)?\.(rar|zip|7z|bin|iso|exe)(\.\d{3})?$|\.\d{3}$").unwrap();
     n = re.replace(&n, "").to_string();
-    let re2 = regex::Regex::new(r"(?i)_?-*_?fitgirl-repacks\.site_?-*_?").unwrap();
+    // Uploaders often tag names like "Name_--_example.site_--_.part01.rar": drop the tag.
+    let re2 = regex::Regex::new(r"(?i)_?-{2,}_?[a-z0-9-]+\.(?:site|com|net|org|to|cc|io|ru)_?-{2,}_?").unwrap();
     n = re2.replace_all(&n, "").to_string();
     let n = n.replace('_', " ").trim_matches([' ', '-', '.']).to_string();
     sanitize_filename(&n)
@@ -173,8 +174,8 @@ mod tests {
     use super::*;
     #[test]
     fn names() {
-        assert_eq!(package_name_from_file("Some_Game_--_fitgirl-repacks.site_--_.part01.rar"), "Some Game");
-        assert_eq!(package_name_from_file("setup-fitgirl-selective-english.bin"), "setup-fitgirl-selective-english");
+        assert_eq!(package_name_from_file("Some_Project_--_example.site_--_.part01.rar"), "Some Project");
+        assert_eq!(package_name_from_file("setup-selective-english.bin"), "setup-selective-english");
         assert_eq!(filename_from_content_disposition("attachment; filename=\"a b.zip\""), Some("a b.zip".into()));
         assert_eq!(filename_from_content_disposition("attachment; filename*=UTF-8''%E2%82%AC.txt"), Some("€.txt".into()));
         assert_eq!(sanitize_filename("a:b?.txt"), "a_b_.txt");

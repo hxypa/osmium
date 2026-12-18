@@ -103,7 +103,7 @@ pub async fn gofile(client: &reqwest::Client, link: &str) -> Result<Resolution> 
             Some("error-notFound") => bail!("gofile: folder not found (removed)"),
             Some("error-notPremium") | Some("error-wrongToken") | Some("error-rateLimit") =>
                 bail!("gofile: Gofile blocks download apps — press “solve it here” and click download on the page"),
-            Some(s) => bail!("gofile: {s} — try opening the link in your browser (the extension will catch the download)"),
+            Some(s) => bail!("gofile: {s} — press “solve it here” and click download on the page"),
             None => bail!("gofile: unexpected reply"),
         }
         let d = &v["data"];
@@ -509,7 +509,7 @@ pub async fn itch(client: &reqwest::Client, link: &str) -> Result<Resolution> {
                     .context("itch.io: unexpected reply")?;
                 if let Some(errs) = v["errors"].as_array() {
                     let e = errs.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join(", ");
-                    bail!("itch.io: this game has to be bought first ({e}). After buying, open your download page in the browser — the osmium extension will catch it");
+                    bail!("itch.io: this game has to be bought first ({e}). After buying, press “solve it here” and download it from your library page.");
                 }
                 v["url"].as_str().context("itch.io: this game isn't downloadable for free")?.to_string()
             }

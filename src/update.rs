@@ -25,6 +25,38 @@ pub fn newer(remote: &str, local: &str) -> bool {
     false
 }
 
+/// How this copy of Osmium was installed, which decides how it updates itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Install {
+    /// Windows, installed with the setup program: update by running the new setup silently.
+    WindowsSetup,
+    /// Windows, unzipped by hand: swap Osmium.exe in place.
+    WindowsPortable,
+    /// Linux AppImage: replace the AppImage file.
+    AppImage,
+    /// Anything else (e.g. built from source): updates are shown, not installed.
+    Other,
+}
+
+pub fn install_kind() -> Install {
+    if cfg!(windows) {
+        let setup = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").exists())).unwrap_or(false);
+        return if setup { Install::WindowsSetup } else { Install::WindowsPortable };
+    }
+    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_some() { return Install::AppImage; }
+    Install::Other
+}
+
+/// Which release file this copy needs.
+fn wanted_asset(kind: Install) -> Option<&'static str> {
+    Some(match kind {
+        Install::WindowsSetup => "Osmium-Setup-x64.exe",
+        Install::WindowsPortable => "Osmium-windows-x64-portable.zip",
+        Install::AppImage => "Osmium-linux-x86_64.AppImage",
+        Install::Other => return None,
+    })
+}
+
 /// Looks at the latest release of the configured GitHub repo ("owner/name").
 pub async fn check(engine: &Arc<Engine>) -> Result<Option<Available>> {
     let repo = engine.settings.lock().update_repo.trim().trim_matches('/').to_string();
@@ -33,48 +65,115 @@ pub async fn check(engine: &Arc<Engine>) -> Result<Option<Available>> {
         .header("Accept", "application/vnd.github+json").send().await?.error_for_status()?.json().await?;
     let tag = v["tag_name"].as_str().context("no release found")?.to_string();
     if !newer(&tag, env!("CARGO_PKG_VERSION")) { return Ok(None); }
-    let asset = v["assets"].as_array().and_then(|a| a.iter().find(|x| x["name"].as_str().map(|n| n.ends_with(".zip") && n.contains("windows")).unwrap_or(false)).cloned());
-    let url = asset.and_then(|a| a["browser_download_url"].as_str().map(|s| s.to_string())).context("release has no Windows zip")?;
+    let kind = install_kind();
+    let url = wanted_asset(kind).and_then(|want| {
+        v["assets"].as_array()?.iter().find(|x| x["name"].as_str() == Some(want))?["browser_download_url"].as_str().map(String::from)
+    }).unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
     Ok(Some(Available { tag, url, notes: v["body"].as_str().unwrap_or("").chars().take(600).collect() }))
 }
 
-/// Downloads the release zip, swaps Osmium.exe in place and restarts.
+/// Can this copy install updates by itself?
+pub fn can_install() -> bool { install_kind() != Install::Other }
+
+/// Downloads the new version, puts it in place and restarts.
 pub async fn install(engine: &Arc<Engine>, a: &Available) -> Result<()> {
+    let kind = install_kind();
+    if kind == Install::Other { bail!("this copy can't update itself: download the new version from the releases page"); }
     let bytes = engine.client.get(&a.url).send().await?.error_for_status()?.bytes().await?;
+    if bytes.len() < 1_000_000 { bail!("update looks incomplete"); }
+    engine.save();
+    match kind {
+        Install::WindowsSetup => {
+            // The setup closes Osmium, installs over it and starts it again.
+            let setup = std::env::temp_dir().join("Osmium-Setup-update.exe");
+            std::fs::write(&setup, &bytes).context("couldn't save the update")?;
+            std::process::Command::new(&setup)
+                .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RELAUNCH"])
+                .spawn().context("couldn't start the update")?;
+            std::process::exit(0);
+        }
+        Install::WindowsPortable => {
+            let new_exe = from_zip(&bytes, "Osmium.exe")?;
+            swap_exe(&new_exe)?;
+            let me = std::env::current_exe()?;
+            let _ = std::process::Command::new(&me).arg("--after-update").spawn();
+            std::process::exit(0);
+        }
+        Install::AppImage => {
+            let target = std::path::PathBuf::from(std::env::var_os("APPIMAGE").context("no AppImage path")?);
+            let tmp = target.with_extension("AppImage.new");
+            std::fs::write(&tmp, &bytes).context("couldn't save the update")?;
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
+            // Renaming over a running file is fine on Linux: this copy keeps running until it exits.
+            std::fs::rename(&tmp, &target).context("couldn't replace the AppImage (is its folder read-only?)")?;
+            let _ = std::process::Command::new(&target).arg("--after-update").spawn();
+            std::process::exit(0);
+        }
+        Install::Other => unreachable!(),
+    }
+}
+
+fn from_zip(bytes: &[u8], name: &str) -> Result<Vec<u8>> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("update file is damaged")?;
-    let exe_name = if cfg!(windows) { "Osmium.exe" } else { "Osmium" };
-    let mut found = None;
     for i in 0..zip.len() {
         let mut f = zip.by_index(i)?;
         let n = f.name()?.replace('\\', "/");
-        if n.ends_with(&format!("/{exe_name}")) || n == exe_name {
+        if n.ends_with(&format!("/{name}")) || n == name {
             let mut buf = Vec::new();
             f.read_to_end(&mut buf)?;
-            found = Some(buf);
-            break;
+            return Ok(buf);
         }
     }
-    let new_exe = found.context("Osmium.exe not found in the update")?;
+    bail!("{name} not found in the update")
+}
+
+/// Swap the running Osmium.exe for a new one (Windows lets a running program be renamed, not overwritten).
+fn swap_exe(new_exe: &[u8]) -> Result<()> {
     if new_exe.len() < 1_000_000 { bail!("update looks incomplete"); }
     let me = std::env::current_exe()?;
     let old = me.with_extension("old");
     let _ = std::fs::remove_file(&old);
-    // Windows lets a running program be renamed, not overwritten.
     std::fs::rename(&me, &old).context("couldn't replace Osmium (is the folder read-only?)")?;
-    if let Err(e) = std::fs::write(&me, &new_exe) {
+    if let Err(e) = std::fs::write(&me, new_exe) {
         let _ = std::fs::rename(&old, &me);
         return Err(e).context("couldn't write the new version");
     }
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&me, std::fs::Permissions::from_mode(0o755)); }
-    engine.save();
-    let _ = std::process::Command::new(&me).arg("--after-update").spawn();
-    std::process::exit(0);
+    Ok(())
 }
 
 /// Removes the previous version left behind by an update.
 pub fn cleanup_old() {
     if let Ok(me) = std::env::current_exe() { let _ = std::fs::remove_file(me.with_extension("old")); }
+    let _ = std::fs::remove_file(std::env::temp_dir().join("Osmium-Setup-update.exe"));
+}
+
+/// Checks now and then; installs by itself when nothing is downloading (if allowed in settings).
+pub async fn auto_loop(engine: Arc<Engine>) {
+    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    loop {
+        if let Ok(Some(a)) = check(&engine).await {
+            *engine.update_available.lock() = Some(a.clone());
+            engine.request_repaint();
+            let auto = engine.settings.lock().auto_install_updates;
+            if auto && can_install() {
+                // Wait for a quiet moment: never interrupt running downloads.
+                loop {
+                    if !engine.busy() { break; }
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                }
+                crate::tray::notify(&engine, "Updating Osmium", &format!("Installing {} — Osmium restarts in a moment.", a.tag));
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if let Err(e) = install(&engine, &a).await {
+                    *engine.update_error.lock() = Some(format!("{e:#}"));
+                    engine.request_repaint();
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+    }
 }
 
 /// Weekly `yt-dlp -U` so video sites keep working.

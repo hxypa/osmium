@@ -63,6 +63,37 @@ pub fn customize(p: &mut Pal, s: &crate::engine::Settings) {
     p.round = s.roundness.clamp(0.0, 2.5);
 }
 
+/// A ready-made look: mode, base colours and accents.
+pub struct Preset {
+    pub name: &'static str,
+    pub about: &'static str,
+    pub dark: bool,
+    pub bg: Option<[u8; 3]>,
+    pub ink: Option<[u8; 3]>,
+    pub a: [u8; 3],
+    pub b: [u8; 3],
+    pub strength: f32,
+}
+
+pub const PRESETS: &[Preset] = &[
+    Preset { name: "osmium", about: "The original: near-black glass, dull gold and dusty blue.", dark: true, bg: None, ink: None, a: [196, 176, 118], b: [116, 142, 176], strength: 1.0 },
+    Preset { name: "midnight", about: "Deep navy with cool blue and silver.", dark: true, bg: Some([12, 16, 28]), ink: Some([214, 222, 236]), a: [150, 170, 210], b: [92, 128, 196], strength: 1.0 },
+    Preset { name: "terminal", about: "Green on black, like an old monitor.", dark: true, bg: Some([8, 12, 9]), ink: Some([170, 226, 170]), a: [120, 200, 120], b: [80, 150, 110], strength: 0.9 },
+    Preset { name: "ember", about: "Warm charcoal with amber and rust.", dark: true, bg: Some([22, 17, 15]), ink: Some([236, 222, 208]), a: [214, 160, 90], b: [176, 96, 70], strength: 1.0 },
+    Preset { name: "mono", about: "Pure black and white, no accents.", dark: true, bg: None, ink: None, a: [196, 176, 118], b: [116, 142, 176], strength: 0.0 },
+    Preset { name: "paper", about: "Off-white paper with ink and a hint of blue.", dark: false, bg: Some([244, 241, 233]), ink: Some([30, 30, 34]), a: [176, 140, 70], b: [70, 100, 150], strength: 1.0 },
+    Preset { name: "sepia", about: "Old-book brown and cream.", dark: false, bg: Some([238, 226, 204]), ink: Some([62, 46, 34]), a: [168, 116, 60], b: [120, 96, 70], strength: 1.0 },
+];
+
+/// Put a preset into settings (only the look; nothing else changes).
+pub fn apply_preset(s: &mut crate::engine::Settings, pr: &Preset) {
+    s.theme = if pr.dark { crate::engine::Theme::Dark } else { crate::engine::Theme::Light };
+    if pr.dark { s.dark_bg = pr.bg; s.dark_ink = pr.ink; } else { s.light_bg = pr.bg; s.light_ink = pr.ink; }
+    s.accent_a = pr.a;
+    s.accent_b = pr.b;
+    s.accent_strength = pr.strength;
+}
+
 /// Mix two colours (t = 0 → a, 1 → b).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -235,7 +266,7 @@ pub fn apply(ctx: &egui::Context, p: &Pal) {
         st.weak_bg_fill = bg;
         st.bg_stroke = Stroke::new(1.0_f32, stroke);
         st.rounding = Rounding::same(5.0 * p.round);
-        st.fg_stroke = Stroke::new(if grow > 0.0 { 1.4 } else { 1.0 }, fg);
+        st.fg_stroke = Stroke::new(if grow > 0.0 { 1.4_f32 } else { 1.0_f32 }, fg);
         st.expansion = grow;
     }
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
@@ -374,6 +405,8 @@ pub fn spectrum(ui: &mut egui::Ui, p: &Pal, data: &[f32], w: f32, h: f32, t: f64
 
 /// Outlined box with a small label sitting in its top border, like terminal dashboards.
 pub fn boxed<R>(ui: &mut egui::Ui, p: &Pal, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // Room for the title tab that sits on the top edge.
+    if !label.is_empty() { ui.add_space(11.0); }
     let out = egui::Frame::none()
         .fill(p.card)
         .stroke(Stroke::new(1.0_f32, p.line))

@@ -154,8 +154,8 @@ fn parse_pe(buf: &[u8]) -> Option<PeInfo> {
 
 /// Text found inside a program that tells us what it is or what it might do.
 const INSTALLERS: &[(&str, &str)] = &[
-    ("Inno Setup", "Inno Setup installer — the format FitGirl, DODI and most repacks use"),
-    ("Nullsoft", "NSIS installer (common for free software and some repacks)"),
+    ("Inno Setup", "Inno Setup installer (used by many Windows programs and games)"),
+    ("Nullsoft", "NSIS installer (common for free software)"),
     ("7zS.sfx", "7-Zip self-extracting archive"),
     ("WixBundle", "WiX/MSI installer"),
     ("InstallShield", "InstallShield installer"),
@@ -207,7 +207,7 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 }
 
 pub fn md5_file(path: &Path) -> Result<String> {
-    // Tiny MD5 so we can check repackers' .md5 lists without another dependency.
+    // Tiny MD5 so we can check included .md5 lists without another dependency.
     let mut f = std::fs::File::open(path)?;
     let mut m = Md5::new();
     let mut buf = vec![0u8; 1 << 20];
@@ -251,7 +251,7 @@ fn inspect(path: &Path) -> Result<FileFinding> {
         let blob: Vec<u8> = head.iter().chain(tail.iter()).copied().collect();
         if let Some(pe) = parse_pe(&head) {
             if pe.signed { notes.push((Level::Good, "has a digital signature".into())); }
-            else { notes.push((Level::Info, "not digitally signed (normal for repacks and indie tools)".into())); }
+            else { notes.push((Level::Info, "not digitally signed (common for small and independent programs)".into())); }
             if pe.is_dll { notes.push((Level::Info, "library (.dll) — only runs when a program loads it".into())); }
             if pe.sections.iter().any(|(n, _)| n.starts_with("UPX")) {
                 notes.push((Level::Warn, "compressed with UPX (hides its code; used by both cracks and malware)".into()));
@@ -313,9 +313,9 @@ fn local_verdict(notes: &[(Level, String)], kind: &str) -> Verdict {
     }
 }
 
-// ---------------------------------------------------------------- repack checksums
+// ---------------------------------------------------------------- included checksums
 
-/// Looks for *.md5 lists (FitGirl ships them in an MD5 folder) and checks every listed file.
+/// Looks for *.md5 lists (many downloads include one) and checks every listed file.
 fn verify_md5_lists(root: &Path, report: &mut Vec<(Level, String)>) {
     let mut lists = Vec::new();
     for entry in walk(root, 3) {
@@ -343,9 +343,9 @@ fn verify_md5_lists(root: &Path, report: &mut Vec<(Level, String)>) {
         }
     }
     if !bad.is_empty() {
-        report.push((Level::Bad, format!("{} file(s) don't match the repacker's checksums ({}) — re-download them", bad.len(), bad.iter().take(3).cloned().collect::<Vec<_>>().join(", "))));
+        report.push((Level::Bad, format!("{} file(s) don't match the included checksums ({}) — re-download them", bad.len(), bad.iter().take(3).cloned().collect::<Vec<_>>().join(", "))));
     } else if ok > 0 {
-        report.push((Level::Good, format!("all {ok} files match the repacker's MD5 checksums (nothing corrupted or swapped)")));
+        report.push((Level::Good, format!("all {ok} files match the included MD5 checksums (nothing corrupted or swapped)")));
     }
     if missing > 0 {
         report.push((Level::Info, format!("{missing} listed file(s) not present (optional parts you skipped?)")));
@@ -546,16 +546,16 @@ fn headline(v: Verdict, files: &[FileFinding], md5_ok: bool) -> String {
     let installer = files.iter().flat_map(|f| f.notes.iter()).find(|n| n.1.contains("installer")).map(|n| n.1.split(" — ").next().unwrap_or("").to_string());
     match v {
         Verdict::Safe => format!("Looks safe.{}{}", installer.map(|i| format!(" {i}.")).unwrap_or_default(), if md5_ok { " Checksums match." } else { "" }),
-        Verdict::LooksOk => format!("Nothing suspicious found.{}{}", installer.map(|i| format!(" {i}.")).unwrap_or_default(), if md5_ok { " Checksums match the repacker's list." } else { "" }),
+        Verdict::LooksOk => format!("Nothing suspicious found.{}{}", installer.map(|i| format!(" {i}.")).unwrap_or_default(), if md5_ok { " Checksums match the included list." } else { "" }),
         Verdict::Unknown => "Contains programs that couldn't be checked online. Only run them if you trust the source.".into(),
         Verdict::Caution => match worst {
-            Some(f) if f.vt.as_ref().is_some_and(|v| v.crack_only) => format!("{}: flagged as a crack tool. Normal for repacks from the official source; risky from anywhere else.", f.name),
+            Some(f) if f.vt.as_ref().is_some_and(|v| v.crack_only) => format!("{}: flagged as a crack or hack tool. These are sometimes false alarms, but only run it if you trust where it came from.", f.name),
             Some(f) => format!("{}: {}", f.name, f.notes.iter().find(|n| n.0 == Level::Warn).map(|n| n.1.clone()).unwrap_or_else(|| "needs a closer look".into())),
             None => "Needs a closer look.".into(),
         },
         Verdict::Danger => match worst {
             Some(f) if f.verdict == Verdict::Danger => format!("Don't run {}: {}", f.name, f.notes.iter().find(|n| n.0 == Level::Bad).map(|n| n.1.clone()).unwrap_or_default()),
-            _ => "Files don't match the repacker's checksums — something is corrupted or was swapped. Re-download before installing.".into(),
+            _ => "Files don't match the included checksums — something is corrupted or was swapped. Re-download before installing.".into(),
         },
     }
 }

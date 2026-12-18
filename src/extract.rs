@@ -12,14 +12,15 @@ fn exe(n: &str) -> String { if cfg!(windows) { format!("{n}.exe") } else { n.to_
 pub fn find_7z(engine: &Engine) -> Option<PathBuf> {
     if let Some(p) = engine.settings.lock().sevenzip_path.clone().filter(|p| p.is_file()) { return Some(p); }
     let mut c: Vec<PathBuf> = Vec::new();
-    if let Ok(me) = std::env::current_exe() { if let Some(d) = me.parent() { c.push(d.join(exe("7z"))); } }
-    c.push(crate::media::bin_dir().join(exe("7z")));
+    let names: &[&str] = if cfg!(windows) { &["7z"] } else { &["7zz", "7z", "7za"] };
+    if let Ok(me) = std::env::current_exe() { if let Some(d) = me.parent() { for n in names { c.push(d.join(exe(n))); } } }
+    for n in names { c.push(crate::media::bin_dir().join(exe(n))); }
     if cfg!(windows) {
         c.push(PathBuf::from(r"C:\Program Files\7-Zip\7z.exe"));
         c.push(PathBuf::from(r"C:\Program Files (x86)\7-Zip\7z.exe"));
     }
     if let Some(path) = std::env::var_os("PATH") {
-        for d in std::env::split_paths(&path) { c.push(d.join(exe("7z"))); }
+        for d in std::env::split_paths(&path) { for n in names { c.push(d.join(exe(n))); } }
     }
     c.into_iter().find(|p| p.is_file())
 }

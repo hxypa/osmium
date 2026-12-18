@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Osmium
+GenericName=Download Manager
+Comment=Downloads, torrents and videos, each checked for malware — by hxypa
+Exec=Osmium %U
+Icon=osmium
+Terminal=false
+Categories=Network;FileTransfer;
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;

@@ -41,6 +41,13 @@ fn main() {
         println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
         return;
     }
+    // `Osmium --uninstall-cleanup`: run by the uninstaller to remove Osmium's own Windows entries.
+    if args.first().map(|a| a == "--uninstall-cleanup").unwrap_or(false) {
+        tray::set_autostart(false);
+        win::set_explorer_scan(false);
+        win::set_default_handler(false);
+        return;
+    }
     // `Osmium --solve <id> <url> <name> ...`: the solver window for hosts that want a person.
     if args.first().map(|a| a == "--solve").unwrap_or(false) {
         solve::run(solve::parse_args(&args[1..]), settings_port());
