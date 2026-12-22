@@ -32,6 +32,7 @@ fn android_main(app: android_activity::AndroidApp) {
         log::error!("crash: {info}");
         let _ = std::fs::write(engine::data_dir().join("crash.txt"), format!("{info}\n\n{}", std::backtrace::Backtrace::force_capture()));
     }));
+    log::info!("starting: data {:?}, downloads {:?}", plat::data_dir(), plat::downloads_dir());
     let (_, engine) = ENGINE.get_or_init(|| {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
         let engine = engine::Engine::new(rt.handle().clone());

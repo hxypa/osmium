@@ -69,4 +69,5 @@ winit = { version = "0.30", default-features = false, features = ["android-nativ
 jni = "0.21"
 ndk-context = "0.1"
 android_logger = "0.14"
+webpki-root-certs = "1"
 log = "0.4"

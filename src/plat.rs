@@ -133,6 +133,16 @@ pub fn take_shared() -> Option<String> {
     None
 }
 
+/// Room taken by the status bar and the navigation bar (or keyboard), in screen pixels.
+pub fn insets() -> (f32, f32) {
+    #[cfg(target_os = "android")]
+    if let Some(s) = android::string("osmiumInsets") {
+        let mut it = s.split(',').map(|x| x.trim().parse::<f32>().unwrap_or(0.0));
+        return (it.next().unwrap_or(0.0), it.next().unwrap_or(0.0));
+    }
+    (0.0, 0.0)
+}
+
 pub fn show_keyboard(show: bool) {
     #[cfg(target_os = "android")]
     android::call_bool("osmiumKeyboard", show);
@@ -178,14 +188,15 @@ mod android {
     /// clipboard or notification must never take the app down.
     fn with<R>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<R>) -> Option<R> {
         let ctx = ndk_context::android_context();
-        let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) }.ok()?;
-        let mut env = vm.attach_current_thread().ok()?;
+        let vm = match unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) } { Ok(v) => v, Err(e) => { log::warn!("no java vm: {e}"); return None; } };
+        let mut env = match vm.attach_current_thread() { Ok(e) => e, Err(e) => { log::warn!("couldn't attach to java: {e}"); return None; } };
         let act = unsafe { JObject::from_raw(ctx.context().cast()) };
         let r = f(&mut env, &act);
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_describe();
             let _ = env.exception_clear();
         }
+        if let Err(e) = &r { log::warn!("java call failed: {e}"); }
         r.ok()
     }
 

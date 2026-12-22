@@ -4469,6 +4469,7 @@ dependencies = [
  "tokio-util",
  "tray-icon",
  "url",
+ "webpki-root-certs",
  "window-vibrancy",
  "windows-sys 0.59.0",
  "winit",

@@ -72,6 +72,8 @@ pub struct App {
     /// Phone state: on-screen keyboard shown, and the last background-notification text sent.
     keyboard_shown: bool,
     phone_search: bool,
+    insets: (f32, f32),
+    insets_check: Instant,
     busy_note: String,
     busy_check: Instant,
 }
@@ -130,6 +132,8 @@ impl App {
             zoom_applied: 1.0,
             keyboard_shown: false,
             phone_search: false,
+            insets: (0.0, 0.0),
+            insets_check: Instant::now() - Duration::from_secs(5),
             busy_note: String::new(),
             busy_check: Instant::now(),
             applied: None,
@@ -186,6 +190,16 @@ impl App {
     /// Phone-only chores, once a frame: back button, keyboard, shared links, background notification.
     fn phone_frame(&mut self, ctx: &egui::Context) {
         if !crate::plat::ANDROID { return; }
+        // Keep clear of the status bar and the navigation bar.
+        if self.insets_check.elapsed() > Duration::from_millis(800) {
+            self.insets_check = Instant::now();
+            let ppp = ctx.pixels_per_point();
+            let (t, b) = crate::plat::insets();
+            self.insets = (t / ppp, b / ppp);
+        }
+        let (top, bottom) = self.insets;
+        if top > 0.0 { egui::TopBottomPanel::top("inset_top").exact_height(top).frame(egui::Frame::none()).show_separator_line(false).show(ctx, |_| {}); }
+        if bottom > 0.0 { egui::TopBottomPanel::bottom("inset_bottom").exact_height(bottom).frame(egui::Frame::none()).show_separator_line(false).show(ctx, |_| {}); }
         if crate::plat::take_back() && !self.close_top() { crate::plat::to_background(); }
         if let Some(t) = crate::plat::take_shared() {
             if extract_links(&t).is_empty() { self.toast("nothing to download in what was shared", false); } else { self.open_add(t); }
@@ -2028,8 +2042,8 @@ impl App {
         let mut finish = false;
         let step = self.setup_step;
         window("welcome", p).resizable(false).collapsible(false).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).order(egui::Order::Foreground).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.horizontal(|ui| {
+            ui.set_width(if theme::narrow() { theme::screen_width() - 52.0 } else { 460.0 });
+            row(ui, |ui| {
                 theme::logo_tile(ui, p, 34.0);
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
@@ -2049,7 +2063,7 @@ impl App {
                         }
                     });
                     ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.label(mono("text style", 12.0, p.dim));
                         for (v, l) in [("lower", "lowercase"), ("title", "Title Case"), ("sentence", "Sentence case")] {
                             if ui.selectable_label(s.text_case == v, RichText::new(l).family(FontFamily::Monospace).size(11.5).color(p.text)).clicked() { s.text_case = v.into(); }
@@ -2059,7 +2073,7 @@ impl App {
                 1 => {
                     ui.label(mono("where should downloads go?", 12.0, p.dim));
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let mut d = s.download_dir.to_string_lossy().to_string();
                         if ui.add(egui::TextEdit::singleline(&mut d).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(fit(ui, 330.0)).font(FontId::monospace(12.0))).changed() { s.download_dir = d.into(); }
                         if pill_button(ui, p, "browse", false).clicked() {
@@ -2080,7 +2094,7 @@ impl App {
                 }
             }
             ui.add_space(14.0);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if step < 2 {
                     if pill_button(ui, p, "next", true).clicked() { self.setup_step += 1; }
                 } else if pill_button(ui, p, "start using osmium", true).clicked() { finish = true; }
@@ -2112,7 +2126,7 @@ impl App {
             ui.add_space(8.0);
             ui.checkbox(&mut self.cleanup_remember, mono("always do this", 11.5, p.dim)).on_hover_text("Remember this answer. You can change it later in settings → extraction.");
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if pill_button(ui, p, &format!("delete · free {}", fmt_bytes(offer.bytes)), true).on_hover_text("Moves the archive files to the Recycle Bin").clicked() { answer = Some(true); }
                 if pill_button(ui, p, "keep them", false).clicked() { answer = Some(false); }
                 if more > 0 { ui.label(mono(format!("+{more} more"), 11.0, p.faint)); }
@@ -2139,7 +2153,7 @@ impl App {
             ui.label(mono("enter = remove from list · esc = cancel", 10.5, p.faint));
             ui.add_space(6.0);
             let enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if pill_button(ui, p, "remove from list", true).on_hover_text("Files you already downloaded stay on disk").clicked() || enter {
                     for id in &ids { self.engine.remove(*id, false); }
                     done = true;
@@ -2179,7 +2193,7 @@ impl App {
             if scanning || report.is_none() {
                 ui.add_space(20.0);
                 ui.vertical_centered(|ui| {
-                    ui.horizontal(|ui| { ui.add_space((ui.available_width() - 110.0) / 2.0); theme::logo_cursor(ui, p, 20.0); });
+                    row(ui, |ui| { ui.add_space((ui.available_width() - 110.0) / 2.0); theme::logo_cursor(ui, p, 20.0); });
                     ui.add_space(8.0);
                     let t = ui.input(|i| i.time);
                     let hist: Vec<f32> = (0..48).map(|i| ((t * 3.0 + i as f64 * 0.4).sin() as f32 + 1.2) * 1e6).collect();
@@ -2193,7 +2207,7 @@ impl App {
             }
             let r = report.as_ref().unwrap();
             let vc = verdict_color(p, r.verdict);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 egui::Frame::none().stroke(Stroke::new(1.0_f32, vc)).rounding(Rounding::same(4.0 * p.round)).inner_margin(egui::Margin::symmetric(8.0, 2.0)).show(ui, |ui| {
                     ui.label(mono(r.verdict.word(), 15.0, vc).strong());
                 });
@@ -2211,7 +2225,7 @@ impl App {
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 for f in &r.files {
                     let fc = verdict_color(p, f.verdict);
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.label(mono("●", 11.0, fc));
                         ui.add(egui::Label::new(mono(&f.name, 12.0, p.text)).truncate());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2225,14 +2239,14 @@ impl App {
                     }
                     match &f.vt {
                         Some(v) if v.found => {
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 ui.label(mono(format!("    vt {}/{}", v.malicious + v.suspicious, v.engines), 11.0, if v.malicious + v.suspicious == 0 { p.green } else { p.text }));
                                 ui.hyperlink_to(mono("full report ↗", 11.0, p.dim), &v.link);
                             });
                         }
                         // No key (or unknown file): open the file's VirusTotal page in the browser by its hash.
                         _ if !f.sha256.is_empty() => {
-                            ui.horizontal(|ui| {
+                            row(ui, |ui| {
                                 ui.label(mono("   ", 11.0, p.dim));
                                 ui.hyperlink_to(mono("check on virustotal ↗", 11.0, p.dim), format!("https://www.virustotal.com/gui/file/{}", f.sha256))
                                     .on_hover_text("Opens VirusTotal in your browser. If it has never seen this file, use its Upload button there.");
@@ -2249,7 +2263,7 @@ impl App {
                 ui.label(mono("no virustotal key? the “check on virustotal ↗” links open each file's scan in your browser — or add a free key in settings to have it done automatically.", 10.5, p.faint));
             }
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if rescan.is_some() && pill_button(ui, p, "scan again", false).clicked() { again = true; }
                 if pill_button(ui, p, "open folder", false).clicked() { reveal(&r.path); }
             });
@@ -2273,7 +2287,7 @@ impl App {
         window("choose files", p).open(&mut open).default_width(640.0).default_height(460.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             ui.label(raw(&job.name, 13.0, p.text));
             ui.label(mono("untick anything you don't need (extra languages, bonus videos, other platforms).", 11.0, p.faint));
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if pill_button(ui, p, "all", false).clicked() { for (w, f) in wanted.iter_mut().zip(&files) { *w = !f.0.starts_with(".pad/"); } }
                 if pill_button(ui, p, "none", false).clicked() { wanted.iter_mut().for_each(|w| *w = false); }
                 if pill_button(ui, p, "skip optional", false).on_hover_text("Untick files named optional/bonus/selective").clicked() {
@@ -2287,7 +2301,7 @@ impl App {
             egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                 for (i, f) in files.iter().enumerate() {
                     if f.0.starts_with(".pad/") { continue; }
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         if let Some(w) = wanted.get_mut(i) { ui.checkbox(w, ""); }
                         ui.add(egui::Label::new(mono(&f.0, 11.5, p.text)).truncate());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(mono(fmt_bytes(f.1), 11.0, p.faint)));
@@ -2298,7 +2312,7 @@ impl App {
             let sel: u64 = files.iter().zip(&wanted).filter(|(_, w)| **w).map(|(f, _)| f.1).sum();
             let n = files.iter().zip(&wanted).filter(|(f, w)| **w && !f.0.starts_with(".pad/")).count();
             let real = files.iter().filter(|f| !f.0.starts_with(".pad/")).count();
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 ui.label(mono(format!("{n} of {real} files · {}", fmt_bytes(sel)), 12.0, p.dim));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add_enabled(n > 0, egui::Button::new(mono("download selected", 12.5, p.bg.to_opaque())).fill(p.fill)).clicked() { start = true; }
@@ -2438,7 +2452,8 @@ impl App {
     fn phone_title(&mut self, ctx: &egui::Context, p: &Pal, engine: &Arc<Engine>, settings: &Settings) {
         egui::TopBottomPanel::top("title").exact_height(86.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 8.0, top: 10.0, bottom: 4.0 })).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                theme::logo(ui, p, 0.82, p.text, true);
+                // The small subtitle only when there's room next to the buttons.
+                theme::logo(ui, p, 0.82, p.text, ui.available_width() > 370.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::icon_button(ui, p, Icon::Gear, "Settings") {
                         self.draft = engine.settings.lock().clone();
@@ -2524,7 +2539,8 @@ impl App {
                             if item(ui, "quit (stops downloads)").clicked() { engine.save(); crate::plat::quit(); }
                         }
                     });
-                    if !waiting.is_empty() { ui.label(mono(format!("{} to solve", waiting.len()), 11.5, p.gold)); }
+                    // Only when there's room; the menu lists them either way.
+                    if !waiting.is_empty() && ui.available_width() > 90.0 { ui.label(mono(format!("{} to solve", waiting.len()), 11.5, p.gold)); }
                 });
             });
         });

@@ -676,9 +676,12 @@ impl Engine {
             .cookie_store(true)
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(25))
-            .redirect(reqwest::redirect::Policy::limited(15))
-            .build()
-            .expect("http client");
+            .redirect(reqwest::redirect::Policy::limited(15));
+        // Android: check certificates against the standard (Mozilla) list built into Osmium,
+        // since the system checker needs extra Java parts.
+        #[cfg(target_os = "android")]
+        let client = client.tls_certs_only(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()));
+        let client = client.build().expect("http client");
         let limit = if settings.alt_enabled { settings.alt_limit_kbps } else { settings.speed_limit_kbps } * 1024;
         Arc::new(Engine {
             jobs: Mutex::new(jobs),

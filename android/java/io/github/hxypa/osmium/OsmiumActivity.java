@@ -21,6 +21,7 @@ import android.provider.Settings;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Toast;
@@ -42,6 +43,8 @@ public class OsmiumActivity extends NativeActivity {
 
     private static final StringBuilder shared = new StringBuilder();
     private static volatile boolean back = false;
+    /** Space taken by the status bar (top) and navigation bar or keyboard (bottom), in pixels. */
+    private static volatile int insetTop = 0, insetBottom = 0;
     private ClipboardManager clipboard;
     private int noteId = 100;
 
@@ -51,6 +54,14 @@ public class OsmiumActivity extends NativeActivity {
         // Made here, on the main thread: some Android versions refuse to create it elsewhere.
         clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        // The app draws behind the system bars; tell it how much room they take so nothing hides under them.
+        getWindow().getDecorView().setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
+                insetTop = in.getSystemWindowInsetTop();
+                insetBottom = in.getSystemWindowInsetBottom();
+                return v.onApplyWindowInsets(in);
+            }
+        });
         channels();
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
@@ -158,6 +169,10 @@ public class OsmiumActivity extends NativeActivity {
             shared.setLength(0);
             return s;
         }
+    }
+
+    public String osmiumInsets() {
+        return insetTop + "," + insetBottom;
     }
 
     public boolean osmiumTakeBack() {
