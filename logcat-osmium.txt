@@ -1,0 +1,11 @@
+--------- beginning of main
+12-22 14:59:15.314  3152  3214 I osmium  : osmium: starting: data Some("/data/user/0/io.github.hxypa.osmium/files"), downloads Some("/storage/emulated/0/Download/Osmium")
+12-22 14:59:15.354  3152  3214 I osmium  : osmium: engine ready
+12-22 14:59:15.355  3152  3214 I osmium  : osmium: engine started
+12-22 14:59:15.355  3152  3214 I osmium  : osmium: opening the window
+12-22 14:59:15.534  3152  3214 W osmium  : winit::platform_impl::android: TODO: forward onStart notification to application
+12-22 14:59:16.013  3152  3214 W osmium  : winit::platform_impl::android: TODO: find a way to notify application of content rect change
+12-22 14:59:44.550  3152  3214 I osmium  : osmium::ui: shared with osmium: 50 characters
+12-22 14:59:51.092  3152  3214 I osmium  : osmium::ui: added 1 downloads (0 skipped)
+12-22 15:00:17.420  3152  3214 W osmium  : winit::platform_impl::android: TODO: forward onStop notification to application
+12-22 15:00:17.420  3152  3214 W osmium  : winit::platform_impl::android: TODO: forward saveState notification to application

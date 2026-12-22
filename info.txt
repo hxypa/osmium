@@ -1,0 +1,29 @@
++ adb shell wm size
+Physical size: 320x640
++ adb shell wm density
+Physical density: 160
++ adb shell ls -la /sdcard/Download/Osmium
+total 8
+drwxrws--- 2 u0_a178 media_rw 4096 2026-12-22 14:59 Osmium
++ adb shell dumpsys activity services io.github.hxypa.osmium
++ head -30
+ACTIVITY MANAGER SERVICES (dumpsys activity services)
+  (nothing)
++ adb shell dumpsys notification --noredact
++ grep -A3 pkg=io.github.hxypa.osmium
++ head -30
+    NotificationRecord(0x00c3393b: pkg=io.github.hxypa.osmium user=UserHandle{0} id=2147483647 tag=ranker_group importance=3 key=0|io.github.hxypa.osmium|2147483647|ranker_group|10192|ranker_group: Notification(channel=events shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x710 color=0x00000000 groupKey=ranker_group vis=PRIVATE))
+      uid=10192 userId=0
+      opPkg=io.github.hxypa.osmium
+      icon=Icon(typ=RESOURCE pkg=io.github.hxypa.osmium id=0x7f010000)
+      flags=0x710
+      originalFlags=0x722
+      pri=0
+--
+    NotificationRecord(0x00e1f296: pkg=io.github.hxypa.osmium user=UserHandle{0} id=100 tag=null importance=3 key=0|io.github.hxypa.osmium|100|null|10192: Notification(channel=events shortcut=null contentView=null vibrate=null sound=null defaults=0x0 flags=0x10 color=0x00000000 vis=PRIVATE))
+      uid=10192 userId=0
+      opPkg=io.github.hxypa.osmium
+      icon=Icon(typ=RESOURCE pkg=io.github.hxypa.osmium id=0x7f010000)
+      flags=0x10
+      originalFlags=0x10
+      pri=0
