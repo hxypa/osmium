@@ -495,10 +495,23 @@ pub fn win_button(ui: &mut egui::Ui, p: &Pal, kind: WinBtn) -> bool {
 }
 
 /// Small painted icon buttons (pause/play/retry/folder/x/shield) so they match the theme.
+static NARROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SCREEN_W: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Phone-sized screen (or a very narrow window): bigger touch targets and a single-column layout.
+pub fn narrow() -> bool { NARROW.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn screen_width() -> f32 { f32::from_bits(SCREEN_W.load(std::sync::atomic::Ordering::Relaxed)) }
+pub fn set_screen(width: f32) {
+    NARROW.store(width < 640.0, std::sync::atomic::Ordering::Relaxed);
+    SCREEN_W.store(width.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Clone, Copy)]
 pub enum Icon { Pause, Play, Retry, Folder, Close, Shield, Gear, Help }
 pub fn icon_button(ui: &mut egui::Ui, p: &Pal, icon: Icon, tip: &str) -> bool {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(24.0, 22.0), Sense::click());
+    // Fingers need more room than a mouse pointer.
+    let size = if narrow() { Vec2::new(36.0, 32.0) } else { Vec2::new(24.0, 22.0) };
+    let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let pt = ui.painter();
     if resp.hovered() {
         let edge = if p.hover_accent { mix(p.line, p.blue, 0.75) } else { p.line };

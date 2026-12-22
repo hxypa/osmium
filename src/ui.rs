@@ -71,6 +71,7 @@ pub struct App {
     zoom_applied: f32,
     /// Phone state: on-screen keyboard shown, and the last background-notification text sent.
     keyboard_shown: bool,
+    phone_search: bool,
     busy_note: String,
     busy_check: Instant,
 }
@@ -128,6 +129,7 @@ impl App {
             font_applied: font.clone(),
             zoom_applied: 1.0,
             keyboard_shown: false,
+            phone_search: false,
             busy_note: String::new(),
             busy_check: Instant::now(),
             applied: None,
@@ -429,6 +431,9 @@ fn small(ui: &mut egui::Ui, p: &Pal, text: RichText) -> egui::Response {
     ui.add(egui::Button::new(text).rounding(Rounding::same(5.0 * p.round)).min_size(Vec2::new(0.0, 24.0))).on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A field width that never runs off a phone screen.
+fn fit(ui: &egui::Ui, w: f32) -> f32 { w.min(ui.available_width() - 4.0).max(80.0) }
+
 fn pill_button(ui: &mut egui::Ui, p: &Pal, label: &str, primary: bool) -> egui::Response {
     let txt = mono(label, 12.5, if primary { p.bg.to_opaque() } else { p.text });
     let b = egui::Button::new(txt).rounding(Rounding::same(5.0 * p.round));
@@ -450,6 +455,8 @@ fn text_button(ui: &mut egui::Ui, text: RichText, hover_color: Color32) -> egui:
 }
 
 enum Action {
+    Share(PathBuf),
+    Copy(String),
     Pause(Vec<u64>),
     Resume(Vec<u64>),
     Restart(u64),
@@ -593,11 +600,16 @@ impl eframe::App for App {
             crate::tray::round_corners(shape_key.0, shape_key.1, shape_key.2, p.round);
             self.last_shape = Some(shape_key);
         }
+        theme::set_screen(screen.width());
+        let narrow = theme::narrow();
         let bgp = ctx.layer_painter(egui::LayerId::background());
         let round = if maximized { 0.0 } else { 8.0 * p.round };
         bgp.rect(screen, Rounding::same(round), p.bg, Stroke::new(1.0_f32, p.line));
 
         // ---------------- title bar
+        if narrow {
+            self.phone_title(ctx, &p, &engine, &settings);
+        } else {
         egui::TopBottomPanel::top("title").exact_height(62.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 16.0, right: 10.0, top: 8.0, bottom: 4.0 })).show(ctx, |ui| {
             let bar_rect = ui.max_rect();
             let drag = ui.interact(bar_rect, egui::Id::new("titledrag"), Sense::click_and_drag());
@@ -643,8 +655,12 @@ impl eframe::App for App {
                 });
             });
         });
+        }
 
         // ---------------- toolbar
+        if narrow {
+            self.phone_tools(ctx, &p, &engine, &jobs);
+        } else {
         egui::TopBottomPanel::top("tools").exact_height(40.0).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 6.0))).show(ctx, |ui| {
             // Search and "when done" keep their place on the right; buttons fill the rest from the left.
             ui.horizontal_centered(|ui| {
@@ -695,12 +711,13 @@ impl eframe::App for App {
                 });
             });
         });
+        }
 
         // ---------------- update banner
         let upd = engine.update_available.lock().clone();
         if let Some(a) = upd.filter(|_| !self.update_dismissed) {
-            egui::TopBottomPanel::top("update").exact_height(30.0).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 4.0))).show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
+            egui::TopBottomPanel::top("update").exact_height(if narrow { 64.0 } else { 30.0 }).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(if narrow { 12.0 } else { 16.0 }, 4.0))).show(ctx, |ui| {
+                let body = |ui: &mut egui::Ui| {
                     ui.label(mono(format!("■ osmium {} is available", a.tag), 12.0, p.green));
                     if let Some(err) = engine.update_error.lock().clone() {
                         ui.label(mono(format!("update failed: {err}"), 11.0, p.red));
@@ -734,11 +751,15 @@ impl eframe::App for App {
                         if pill_button(ui, &p, "later", false).clicked() { self.update_dismissed = true; }
                         if !a.notes.is_empty() { ui.label(mono("what's new", 11.0, p.faint)).on_hover_text(&a.notes); }
                     }
-                });
+                };
+                if narrow { ui.horizontal_wrapped(body); } else { ui.horizontal_centered(body); }
             });
         }
 
         // ---------------- status line
+        if narrow {
+            self.phone_status(ctx, &p, &engine, &jobs);
+        } else {
         egui::TopBottomPanel::bottom("status").exact_height(26.0).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(16.0, 4.0))).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 let active = jobs.iter().filter(|j| j.status.is_active()).count();
@@ -782,8 +803,12 @@ impl eframe::App for App {
                 });
             });
         });
+        }
 
         // ---------------- sidebar
+        if narrow {
+            // Phones: the lists are picked from the toolbar instead.
+        } else {
         egui::SidePanel::left("side").resizable(false).exact_width(206.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 16.0, right: 12.0, top: 6.0, bottom: 8.0 })).show(ctx, |ui| {
             // Scrolls only when the window is too short for everything.
             egui::ScrollArea::vertical().id_salt("sidebar").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
@@ -842,9 +867,11 @@ impl eframe::App for App {
             ui.label(mono(format!("v{}", env!("CARGO_PKG_VERSION")), 10.0, p.faint)).on_hover_text("Osmium version. Updates come from github.com/hxypa/osmium.");
             });
         });
+        }
 
         // ---------------- list
-        egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 16.0, top: 17.0, bottom: 8.0 })).show(ctx, |ui| {
+        let list_margin = if narrow { egui::Margin { left: 10.0, right: 10.0, top: 6.0, bottom: 6.0 } } else { egui::Margin { left: 12.0, right: 16.0, top: 17.0, bottom: 8.0 } };
+        egui::CentralPanel::default().frame(egui::Frame::none().inner_margin(list_margin)).show(ctx, |ui| {
             let q = self.search.to_lowercase();
             let filtered: Vec<&Job> = jobs.iter()
                 .filter(|j| matches_filter(j, self.filter))
@@ -874,7 +901,7 @@ impl eframe::App for App {
                 let ids: Vec<u64> = self.order.iter().copied().filter(|id| self.selected.contains(id)).collect();
                 let n = self.selected.len();
                 egui::Frame::none().fill(p.card_hi).stroke(Stroke::new(1.0_f32, p.dim.gamma_multiply(0.6))).rounding(Rounding::same(6.0 * p.round)).inner_margin(egui::Margin::symmetric(12.0, 6.0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(mono(format!("{n} selected"), 12.5, p.text));
                         ui.label(mono("│", 13.0, p.line));
                         if pill_button(ui, &p, "remove", true).on_hover_text("Remove from the list (Delete key)").clicked() {
@@ -884,15 +911,18 @@ impl eframe::App for App {
                         if pill_button(ui, &p, "pause", false).clicked() { for id in &ids { engine.pause(*id); } }
                         if pill_button(ui, &p, "select all", false).on_hover_text("Ctrl+A").clicked() { self.selected = self.order.iter().copied().collect(); }
                         if pill_button(ui, &p, "clear", false).on_hover_text("Esc").clicked() { self.selected.clear(); }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(mono("drag across rows to pick more · shift/ctrl-click", 10.5, p.faint));
-                        });
+                        if !narrow {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(mono("drag across rows to pick more · shift/ctrl-click", 10.5, p.faint));
+                            });
+                        }
                     });
                 });
                 ui.add_space(6.0);
             }
             let selected = self.selected.clone();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
+            // Phones scroll by dragging; on a computer, dragging selects rows instead.
+            egui::ScrollArea::vertical().auto_shrink([false, false]).drag_to_scroll(narrow).show(ui, |ui| {
                 for (pkg, items) in &groups {
                     match pkg {
                         Some(name) => {
@@ -945,6 +975,11 @@ impl eframe::App for App {
                 Action::ScanPkg(d) => { engine.scan_package(d.clone()); self.report = Some(ReportTarget::Package(d)); }
                 Action::ShowReport(t) => self.report = Some(t),
                 Action::Open(path) => open_file(&path),
+                Action::Share(path) => crate::plat::share_file(&path),
+                Action::Copy(t) => {
+                    if crate::plat::ANDROID { if let Some(c) = self.clip.as_mut() { let _ = c.set_text(t); } } else { ctx.copy_text(t); }
+                    self.toast("link copied", true);
+                }
                 Action::Limit(id, kb) => engine.set_job_limit(id, kb),
                 Action::PickFiles(id) => {
                     let n = engine.get(id).and_then(|j| j.torrent_files).map(|f| f.iter().map(|x| x.2).collect()).unwrap_or_default();
@@ -1174,6 +1209,7 @@ fn ex_of(engine: &Engine, j: &Job) -> (Option<String>, Option<String>) {
 }
 
 fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, Option<String>), actions: &mut Vec<Action>) {
+    if theme::narrow() { return job_card(ui, p, j, sel, ex, actions); }
     // Register the row's click area first (using last frame's size) so the buttons drawn
     // on top of it keep priority; the row itself only gets right-click and double-click.
     let rid = egui::Id::new(("row", j.id));
@@ -1306,8 +1342,10 @@ fn window<'a>(title: &'a str, p: &Pal) -> egui::Window<'a> {
         j.append(&cased(title), 0.0, egui::TextFormat::simple(FontId::monospace(13.0), p.text));
         j
     };
-    egui::Window::new(job).id(egui::Id::new(title))
-        .collapsible(false)
+    let w = egui::Window::new(job).id(egui::Id::new(title));
+    // On a phone every window is as wide as the screen allows.
+    let w = if theme::narrow() { let sw = theme::screen_width() - 16.0; w.max_width(sw).default_width(sw).min_width(sw.min(260.0)) } else { w };
+    w.collapsible(false)
         .frame(egui::Frame::window(&egui::Style::default()).fill(p.card_hi.to_opaque()).stroke(Stroke::new(1.0_f32, p.line)).rounding(Rounding::same(8.0 * p.round)).inner_margin(egui::Margin::same(16.0)))
 }
 
@@ -1353,11 +1391,11 @@ impl App {
             egui::Grid::new("addgrid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label(mono("package", 12.0, p.dim)).on_hover_text("All files go into one folder with this name. Handy for multi-part downloads.");
                 let hint = suggestion.clone().unwrap_or_else(|| "optional folder name".into());
-                ui.add(egui::TextEdit::singleline(&mut self.add_package).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono(hint, 12.0, p.faint)).desired_width(460.0).font(FontId::monospace(12.0)));
+                ui.add(egui::TextEdit::singleline(&mut self.add_package).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono(hint, 12.0, p.faint)).desired_width(fit(ui, 460.0)).font(FontId::monospace(12.0)));
                 ui.end_row();
                 ui.label(mono("save to", 12.0, p.dim));
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.add_dir).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(380.0).font(FontId::monospace(12.0)));
+                    ui.add(egui::TextEdit::singleline(&mut self.add_dir).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(fit(ui, 380.0)).font(FontId::monospace(12.0)));
                     if pill_button(ui, p, "browse", false).on_hover_text("Pick a folder").clicked() {
                         if let Some(d) = crate::plat::FileDialog::new().set_directory(&self.add_dir).pick_folder() { self.add_dir = d.to_string_lossy().to_string(); }
                     }
@@ -1450,7 +1488,7 @@ impl App {
                     lab(ui, "save to");
                     ui.horizontal(|ui| {
                         let mut s = d.download_dir.to_string_lossy().to_string();
-                        if ui.add(egui::TextEdit::singleline(&mut s).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(300.0).font(FontId::monospace(12.0))).changed() { d.download_dir = s.into(); }
+                        if ui.add(egui::TextEdit::singleline(&mut s).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(fit(ui, 300.0)).font(FontId::monospace(12.0))).changed() { d.download_dir = s.into(); }
                         if pill_button(ui, p, "browse", false).clicked() { if let Some(x) = crate::plat::FileDialog::new().pick_folder() { d.download_dir = x; } }
                     });
                     ui.end_row();
@@ -1479,7 +1517,7 @@ impl App {
                 ui.add(egui::TextEdit::multiline(&mut d.host_limits).margin(egui::Margin::symmetric(8.0, 5.0)).desired_rows(3).desired_width(f32::INFINITY).font(FontId::monospace(11.5)));
                 egui::Grid::new("ghost").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "rules update url");
-                    ui.add(egui::TextEdit::singleline(&mut d.rules_url).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("raw link to a hosts.json (optional)", 11.0, p.faint)).desired_width(360.0).font(FontId::monospace(11.5)));
+                    ui.add(egui::TextEdit::singleline(&mut d.rules_url).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("raw link to a hosts.json (optional)", 11.0, p.faint)).desired_width(fit(ui, 360.0)).font(FontId::monospace(11.5)));
                     ui.end_row();
                     lab(ui, "host rules");
                     ui.horizontal(|ui| {
@@ -1511,7 +1549,7 @@ impl App {
                 egui::Grid::new("gwin").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
                     lab(ui, "explorer menu"); ui.checkbox(&mut d.explorer_menu, mono("add “Scan with Osmium” when you right-click a file", 11.0, p.faint)); ui.end_row();
                     lab(ui, "open links"); ui.checkbox(&mut d.default_handler, mono("open magnet links and .torrent files with Osmium", 11.0, p.faint)); ui.end_row();
-                    lab(ui, "update from"); ui.add(egui::TextEdit::singleline(&mut d.update_repo).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("github owner/name", 11.0, p.faint)).desired_width(260.0).font(FontId::monospace(11.5))); ui.end_row();
+                    lab(ui, "update from"); ui.add(egui::TextEdit::singleline(&mut d.update_repo).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("github owner/name", 11.0, p.faint)).desired_width(fit(ui, 260.0)).font(FontId::monospace(11.5))); ui.end_row();
                     lab(ui, "auto-update");
                     ui.checkbox(&mut d.auto_install_updates, mono(if crate::update::can_install() { "install new versions by itself when nothing is downloading" } else { "this copy can't update itself — get new versions from the website" }, 11.0, p.faint));
                     ui.end_row();
@@ -1681,7 +1719,7 @@ impl App {
                     if text_button(ui, mono("step-by-step guide", 11.0, p.dim), p.text).clicked() { open_vt_guide = true; }
                 });
                 egui::Grid::new("g3").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
-                    lab(ui, "api key"); ui.add(egui::TextEdit::singleline(&mut d.vt_api_key).margin(egui::Margin::symmetric(8.0, 5.0)).password(true).desired_width(360.0).font(FontId::monospace(12.0))); ui.end_row();
+                    lab(ui, "api key"); ui.add(egui::TextEdit::singleline(&mut d.vt_api_key).margin(egui::Margin::symmetric(8.0, 5.0)).password(true).desired_width(fit(ui, 360.0)).font(FontId::monospace(12.0))); ui.end_row();
                     lab(ui, "auto-check"); ui.checkbox(&mut d.auto_scan, mono("scan every finished download", 11.0, p.faint)); ui.end_row();
                     lab(ui, "upload unknown"); ui.checkbox(&mut d.vt_upload, mono("send files VirusTotal hasn't seen (they become public to researchers)", 11.0, p.faint)); ui.end_row();
                 });
@@ -1886,7 +1924,7 @@ impl App {
             }
             // Searchable list
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.history_search).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("search history", 12.0, p.faint)).desired_width(260.0).font(FontId::monospace(12.0)));
+                ui.add(egui::TextEdit::singleline(&mut self.history_search).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("search history", 12.0, p.faint)).desired_width(fit(ui, 260.0)).font(FontId::monospace(12.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if small(ui, p, mono("clear history", 11.0, p.dim)).on_hover_text("Forget the list. Your files stay where they are.").clicked() { self.engine.clear_history(); }
                 });
@@ -1958,7 +1996,7 @@ impl App {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         let mut d = s.download_dir.to_string_lossy().to_string();
-                        if ui.add(egui::TextEdit::singleline(&mut d).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(330.0).font(FontId::monospace(12.0))).changed() { s.download_dir = d.into(); }
+                        if ui.add(egui::TextEdit::singleline(&mut d).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(fit(ui, 330.0)).font(FontId::monospace(12.0))).changed() { s.download_dir = d.into(); }
                         if pill_button(ui, p, "browse", false).clicked() {
                             if let Some(f) = crate::plat::FileDialog::new().set_directory(&s.download_dir).pick_folder() { s.download_dir = f; }
                         }
@@ -2324,4 +2362,209 @@ mod case_tests {
         set_text_case("lower");
         assert_eq!(cased("remove from list"), "remove from list");
     }
+}
+
+// ---------------------------------------------------------------- phone layout
+
+const FILTERS: [(Filter, &str); 6] = [(Filter::All, "all"), (Filter::Active, "active"), (Filter::Finished, "finished"), (Filter::Torrents, "torrents"), (Filter::Media, "media"), (Filter::Failed, "failed")];
+
+impl App {
+    /// Phone header: logo, live speed, and the settings/guide/theme buttons. No window buttons.
+    fn phone_title(&mut self, ctx: &egui::Context, p: &Pal, engine: &Arc<Engine>, settings: &Settings) {
+        egui::TopBottomPanel::top("title").exact_height(58.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 8.0, top: 10.0, bottom: 4.0 })).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                theme::logo(ui, p, 0.82, p.text, true);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button(ui, p, Icon::Gear, "Settings") {
+                        self.draft = engine.settings.lock().clone();
+                        self.settings_open = true;
+                    }
+                    if theme::icon_button(ui, p, Icon::Help, "Guide") { self.guide_open = true; }
+                    if theme::theme_toggle(ui, p, settings.theme == Theme::Dark) {
+                        let mut s = settings.clone();
+                        s.theme = if s.theme == Theme::Dark { Theme::Light } else { Theme::Dark };
+                        engine.apply_settings(s);
+                    }
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        let sp = engine.total_speed();
+                        ui.label(mono(if sp > 1.0 { fmt_speed(sp) } else { "idle".into() }, 13.5, p.text));
+                        let hist: Vec<f32> = engine.speed_hist.lock().iter().cloned().collect();
+                        let w = (ui.available_width()).clamp(40.0, 120.0);
+                        theme::spectrum(ui, p, &hist, w, 14.0, self.started.elapsed().as_secs_f64());
+                    });
+                });
+            });
+        });
+    }
+
+    /// Phone toolbar: add, resume/pause, which list, and a "more" menu for the rest.
+    fn phone_tools(&mut self, ctx: &egui::Context, p: &Pal, engine: &Arc<Engine>, jobs: &[Job]) {
+        egui::TopBottomPanel::top("tools").exact_height(46.0).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(10.0, 6.0))).show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                if pill_button(ui, p, "+ add", true).clicked() { self.open_add(String::new()); }
+                if theme::icon_button(ui, p, Icon::Play, "Resume all") { engine.resume_all(); }
+                if theme::icon_button(ui, p, Icon::Pause, "Pause all") { engine.pause_all(); }
+                let count = |f: Filter| jobs.iter().filter(|j| matches_filter(j, f)).count();
+                let cur = FILTERS.iter().find(|x| x.0 == self.filter).map(|x| x.1).unwrap_or("all");
+                egui::ComboBox::from_id_salt("phonefilter").selected_text(mono(format!("{cur} {}", count(self.filter)), 12.5, p.text)).width(108.0).show_ui(ui, |ui| {
+                    for (f, name) in FILTERS {
+                        let n = count(f);
+                        let c = if f == Filter::Failed && n > 0 { p.red } else { p.text };
+                        ui.selectable_value(&mut self.filter, f, mono(format!("{name} {n}"), 13.0, c));
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let waiting = engine.needs_person();
+                    ui.menu_button(mono("⋯", 18.0, p.text), |ui| {
+                        ui.set_min_width(200.0);
+                        let item = |ui: &mut egui::Ui, t: &str| ui.add(egui::Button::new(mono(t, 13.5, p.text)).min_size(Vec2::new(200.0, 36.0)));
+                        if item(ui, if self.phone_search { "hide search" } else { "search" }).clicked() {
+                            self.phone_search = !self.phone_search;
+                            if !self.phone_search { self.search.clear(); }
+                            ui.close_menu();
+                        }
+                        if item(ui, "history").clicked() { self.history_open = true; ui.close_menu(); }
+                        let done_n = jobs.iter().filter(|j| j.status == Status::Done).count();
+                        let failed: Vec<u64> = jobs.iter().filter(|j| matches!(j.status, Status::Failed(_))).map(|j| j.id).collect();
+                        if done_n > 0 && item(ui, &format!("clear finished ({done_n})")).clicked() { engine.clear_finished(); ui.close_menu(); }
+                        if !failed.is_empty() && item(ui, &format!("clear failed ({})", failed.len())).clicked() {
+                            let n = failed.len();
+                            self.confirm_remove = Some((failed.clone(), format!("{n} failed download{}", if n == 1 { "" } else { "s" })));
+                            ui.close_menu();
+                        }
+                        if !waiting.is_empty() && item(ui, &format!("solve {} in the browser", waiting.len())).clicked() {
+                            crate::solve::launch(&waiting);
+                            ui.close_menu();
+                        }
+                        if !crate::plat::ANDROID {
+                            if item(ui, "torrent file…").clicked() {
+                                if let Some(files) = crate::plat::FileDialog::new().add_filter("Torrent", &["torrent"]).pick_files() {
+                                    self.open_add(files.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join("\n"));
+                                }
+                                ui.close_menu();
+                            }
+                            if item(ui, "scan a file…").clicked() {
+                                if let Some(f) = crate::plat::FileDialog::new().pick_file() { engine.scan_any(f); self.report = Some(ReportTarget::Manual); }
+                                ui.close_menu();
+                            }
+                        }
+                        if item(ui, "guide").clicked() { self.guide_open = true; ui.close_menu(); }
+                        if crate::plat::ANDROID {
+                            ui.separator();
+                            if item(ui, "quit (stops downloads)").clicked() { engine.save(); crate::plat::quit(); }
+                        }
+                    });
+                    if !waiting.is_empty() { ui.label(mono(format!("{} to solve", waiting.len()), 11.5, p.gold)); }
+                });
+            });
+        });
+        if self.phone_search || !self.search.is_empty() {
+            egui::TopBottomPanel::top("phonesearch").exact_height(42.0).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(10.0, 4.0))).show(ctx, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.search).id(self.search_id).hint_text(mono("search downloads", 13.0, p.faint))
+                    .desired_width(f32::INFINITY).font(FontId::monospace(13.5)).margin(egui::Margin::symmetric(10.0, 7.0)));
+                if self.phone_search && self.search.is_empty() && !r.has_focus() && !r.lost_focus() { r.request_focus(); }
+            });
+        }
+    }
+
+    /// Phone status line: speed, how many are running, messages, and the name.
+    fn phone_status(&mut self, ctx: &egui::Context, p: &Pal, engine: &Arc<Engine>, jobs: &[Job]) {
+        egui::TopBottomPanel::bottom("status").exact_height(28.0).frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(12.0, 4.0))).show(ctx, |ui| {
+            ui.horizontal_centered(|ui| {
+                let toast = self.toast.as_ref().filter(|t| t.1.elapsed() < Duration::from_secs(6)).cloned();
+                if let Some((t, _, ok)) = toast {
+                    ui.add(egui::Label::new(mono(t, 11.5, if ok { p.green } else { p.red })).truncate());
+                } else {
+                    let active = jobs.iter().filter(|j| j.status.is_active()).count();
+                    let queued = jobs.iter().filter(|j| j.status == Status::Queued).count();
+                    ui.label(mono(format!("↓ {}", fmt_speed(engine.total_speed()).if_empty("0 B/s")), 11.5, p.text));
+                    ui.label(mono("│", 11.0, p.line));
+                    ui.label(mono(format!("{active} active · {queued} waiting"), 11.0, p.dim));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(theme::grad_text("by hxypa", 11.0, p.gold, p.blue));
+                });
+            });
+        });
+    }
+}
+
+/// One download as a phone card: name, a full-width bar, the numbers, and big buttons.
+fn job_card(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, Option<String>), actions: &mut Vec<Action>) {
+    let rid = egui::Id::new(("row", j.id));
+    let prev: Option<Rect> = ui.ctx().data(|d| d.get_temp(rid));
+    let row_hit = prev.map(|r| ui.interact(r, rid, Sense::click()));
+    let frame_resp = egui::Frame::none()
+        .fill(if sel { theme::mix(p.track, p.blue, 0.26) } else { p.card })
+        .stroke(Stroke::new(if sel { 1.5_f32 } else { 1.0_f32 }, if sel { theme::mix(p.blue, p.text, 0.35) } else { p.line.gamma_multiply(0.7) }))
+        .rounding(Rounding::same(8.0 * p.round)).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            kind_tag(ui, p, j.kind);
+            ui.add(egui::Label::new(raw(&j.name, 13.5, p.text)).truncate());
+            if scan_badge(ui, p, j.scan.as_ref(), j.scanning) { actions.push(Action::ShowReport(ReportTarget::Job(j.id))); }
+        });
+        ui.add_space(6.0);
+        let frac = j.progress();
+        let color = match j.status { Status::Done => p.green, Status::Failed(_) => p.red, Status::Paused | Status::Queued => p.dim, _ => p.fill };
+        let w = ui.available_width();
+        if j.segs.is_empty() || j.status != Status::Downloading { theme::bar(ui, p, frac, w, 6.0, color); }
+        else { theme::segmap(ui, p, &j.segs, frac, w, 8.0, color); }
+        ui.add_space(4.0);
+        let size = match j.total {
+            Some(t) if j.status != Status::Done => format!("{} / {}", fmt_bytes(j.downloaded), fmt_bytes(t)),
+            Some(t) => fmt_bytes(t),
+            None if j.downloaded > 0 => fmt_bytes(j.downloaded),
+            None => "—".into(),
+        };
+        let mut nums = vec![if j.total.is_some() || j.status == Status::Done { format!("{:.1}%", frac * 100.0) } else { "···".into() }, size];
+        if j.status.is_active() && j.speed > 0.0 { nums.push(fmt_speed(j.speed)); nums.push(fmt_eta(j.eta_secs())); }
+        ui.add(egui::Label::new(raw(nums.join(" · "), 12.0, p.dim)).truncate());
+        let mut st = match &j.status { Status::Failed(_) => "failed".to_string(), s => s.label().to_lowercase() };
+        if !j.detail.is_empty() { st = format!("{st} · {}", j.detail); }
+        ui.add(egui::Label::new(mono(st, 12.0, status_color(p, &j.status))).truncate());
+        if let Some(x) = &ex.0 { ui.label(mono(format!("unpacking · {x}"), 11.5, p.blue)); }
+        if let Some(x) = &ex.1 { ui.add(egui::Label::new(mono(format!("couldn't unpack: {x}"), 11.5, p.red)).wrap()); }
+        if let Status::Failed(e) = &j.status { ui.add(egui::Label::new(mono(e, 11.5, p.red)).wrap()); }
+        if let Some(s) = &j.scan {
+            if s.verdict >= Verdict::Caution { ui.add(egui::Label::new(mono(&s.headline, 11.5, verdict_color(p, s.verdict))).wrap()); }
+        }
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            match &j.status {
+                Status::Queued | Status::Resolving | Status::Downloading | Status::Seeding => {
+                    if theme::icon_button(ui, p, Icon::Pause, "Pause") { actions.push(Action::Pause(vec![j.id])); }
+                }
+                Status::Paused => { if theme::icon_button(ui, p, Icon::Play, "Resume") { actions.push(Action::Resume(vec![j.id])); } }
+                Status::Failed(_) => { if theme::icon_button(ui, p, Icon::Retry, "Retry") { actions.push(Action::Resume(vec![j.id])); } }
+                Status::Done => {}
+            }
+            if j.status == Status::Done {
+                if pill_button(ui, p, "open", true).clicked() { actions.push(Action::Open(j.output_path())); }
+                if crate::plat::ANDROID && pill_button(ui, p, "share", false).clicked() { actions.push(Action::Share(j.output_path())); }
+                if theme::icon_button(ui, p, Icon::Shield, "Safety check") { actions.push(Action::ScanJob(j.id)); }
+            }
+            if j.torrent_files.is_some() && !j.files_confirmed && j.status == Status::Paused && pill_button(ui, p, "choose files", true).clicked() {
+                actions.push(Action::PickFiles(j.id));
+            }
+            if matches!(j.status, Status::Failed(_)) && crate::engine::needs_person(j) && pill_button(ui, p, "open in browser", false).clicked() {
+                actions.push(Action::Solve(j.id));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::icon_button(ui, p, Icon::Close, "Remove") { actions.push(Action::Remove(vec![j.id], format!("“{}”", j.name))); }
+            });
+        });
+    }).response;
+    ui.ctx().data_mut(|d| d.insert_temp(rid, frame_resp.rect));
+    if let Some(resp) = row_hit {
+        if resp.clicked() { actions.push(Action::Select(j.id, true, false)); }
+        resp.context_menu(|ui| {
+            if ui.button(mono("move to top of queue", 13.0, p.text)).clicked() { actions.push(Action::Move(j.id, true)); ui.close_menu(); }
+            if ui.button(mono("copy link", 13.0, p.text)).clicked() { actions.push(Action::Copy(j.source.clone())); ui.close_menu(); }
+            if j.status != Status::Done && j.kind != Kind::Torrent && ui.button(mono("start over", 13.0, p.text)).clicked() { actions.push(Action::Restart(j.id)); ui.close_menu(); }
+        });
+    }
+    ui.add_space(6.0);
 }
