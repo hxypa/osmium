@@ -431,6 +431,23 @@ fn small(ui: &mut egui::Ui, p: &Pal, text: RichText) -> egui::Response {
     ui.add(egui::Button::new(text).rounding(Rounding::same(5.0 * p.round)).min_size(Vec2::new(0.0, 24.0))).on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A settings table: label and control side by side on computers, label above control on phones.
+struct SGrid(&'static str);
+impl SGrid {
+    fn show<R>(self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+        if theme::narrow() {
+            ui.vertical(|ui| { ui.spacing_mut().item_spacing.y = 6.0; add(ui) })
+        } else {
+            egui::Grid::new(self.0).num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, add)
+        }
+    }
+}
+
+/// A row of controls that wraps onto a second line on phones instead of running off the screen.
+fn row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    if theme::narrow() { ui.horizontal_wrapped(add) } else { ui.horizontal(add) }
+}
+
 /// A field width that never runs off a phone screen.
 fn fit(ui: &egui::Ui, w: f32) -> f32 { w.min(ui.available_width() - 4.0).max(80.0) }
 
@@ -1344,7 +1361,7 @@ fn window<'a>(title: &'a str, p: &Pal) -> egui::Window<'a> {
     };
     let w = egui::Window::new(job).id(egui::Id::new(title));
     // On a phone every window is as wide as the screen allows.
-    let w = if theme::narrow() { let sw = theme::screen_width() - 16.0; w.max_width(sw).default_width(sw).min_width(sw.min(260.0)) } else { w };
+    let w = if theme::narrow() { let sw = theme::screen_width() - 52.0; w.max_width(sw).default_width(sw).min_width(sw.min(260.0)) } else { w };
     w.collapsible(false)
         .frame(egui::Frame::window(&egui::Style::default()).fill(p.card_hi.to_opaque()).stroke(Stroke::new(1.0_f32, p.line)).rounding(Rounding::same(8.0 * p.round)).inner_margin(egui::Margin::same(16.0)))
 }
@@ -1388,15 +1405,20 @@ impl App {
             });
             ui.add_space(6.0);
             let suggestion = suggest_package(&links);
-            egui::Grid::new("addgrid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            // A two-column grid on computers; on phones each label sits above its field.
+            let narrow = theme::narrow();
+            let body = |ui: &mut egui::Ui| {
                 ui.label(mono("package", 12.0, p.dim)).on_hover_text("All files go into one folder with this name. Handy for multi-part downloads.");
                 let hint = suggestion.clone().unwrap_or_else(|| "optional folder name".into());
-                ui.add(egui::TextEdit::singleline(&mut self.add_package).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono(hint, 12.0, p.faint)).desired_width(fit(ui, 460.0)).font(FontId::monospace(12.0)));
+                ui.add(egui::TextEdit::singleline(&mut self.add_package).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono(hint, 12.0, p.faint)).desired_width(if narrow { ui.available_width() } else { fit(ui, 460.0) }).font(FontId::monospace(12.0)));
                 ui.end_row();
                 ui.label(mono("save to", 12.0, p.dim));
+                if narrow {
+                    ui.add(egui::TextEdit::singleline(&mut self.add_dir).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(ui.available_width()).font(FontId::monospace(12.0)));
+                }
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.add_dir).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(fit(ui, 380.0)).font(FontId::monospace(12.0)));
-                    if pill_button(ui, p, "browse", false).on_hover_text("Pick a folder").clicked() {
+                    if !narrow { ui.add(egui::TextEdit::singleline(&mut self.add_dir).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(fit(ui, 380.0)).font(FontId::monospace(12.0))); }
+                    if !crate::plat::ANDROID && pill_button(ui, p, "browse", false).on_hover_text("Pick a folder").clicked() {
                         if let Some(d) = crate::plat::FileDialog::new().set_directory(&self.add_dir).pick_folder() { self.add_dir = d.to_string_lossy().to_string(); }
                     }
                     let recent = self.engine.settings.lock().recent_dirs.clone();
@@ -1419,7 +1441,8 @@ impl App {
                     });
                     ui.end_row();
                 }
-            });
+            };
+            if narrow { ui.vertical(body); } else { egui::Grid::new("addgrid").num_columns(2).spacing([12.0, 8.0]).show(ui, body); }
             ui.add_space(4.0);
             let known = links.iter().filter(|l| self.engine.known(l)).count();
             if known > 0 {
@@ -1434,9 +1457,11 @@ impl App {
             ui.horizontal(|ui| {
                 let can = !links.is_empty();
                 // Always show the button; when there's nothing to add it's greyed out instead of vanishing.
-                let (label, fill, ink) = if can { (format!("download {}", links.len()), p.fill, p.bg.to_opaque()) } else { ("download".to_string(), p.line, p.faint) };
-                let r = ui.add_enabled(can, egui::Button::new(mono(label, 12.5, ink)).fill(fill).rounding(Rounding::same(5.0 * p.round)))
-                    .on_disabled_hover_text("Paste or type at least one link first");
+                let (label, fill, ink) = if can { (format!("download {}", links.len()), p.fill, p.bg.to_opaque()) } else { ("download".to_string(), p.track, p.dim) };
+                // (Drawn as a plain, unclickable button: egui's own disabled look fades it out completely here.)
+                let r = ui.add(egui::Button::new(mono(label, 12.5, ink)).fill(fill).stroke(Stroke::new(1.0_f32, if can { p.fill } else { p.dim.gamma_multiply(0.6) }))
+                    .rounding(Rounding::same(5.0 * p.round)).sense(if can { Sense::click() } else { Sense::hover() }));
+                let r = if can { r } else { r.on_hover_text("Paste or type at least one link first") };
                 if r.clicked() {
                     let pkg = if self.add_package.trim().is_empty() { suggestion.clone() } else { Some(self.add_package.trim().to_string()) };
                     let (n, rejected) = self.engine.add(AddRequest {
@@ -1484,27 +1509,29 @@ impl App {
             };
             theme::boxed(ui, p, "downloads", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("g1").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                SGrid("g1").show(ui, |ui| {
                     lab(ui, "save to");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let mut s = d.download_dir.to_string_lossy().to_string();
                         if ui.add(egui::TextEdit::singleline(&mut s).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(fit(ui, 300.0)).font(FontId::monospace(12.0))).changed() { d.download_dir = s.into(); }
-                        if pill_button(ui, p, "browse", false).clicked() { if let Some(x) = crate::plat::FileDialog::new().pick_folder() { d.download_dir = x; } }
+                        if !crate::plat::ANDROID && pill_button(ui, p, "browse", false).clicked() { if let Some(x) = crate::plat::FileDialog::new().pick_folder() { d.download_dir = x; } }
                     });
                     ui.end_row();
                     lab(ui, "at once"); ui.add(egui::DragValue::new(&mut d.max_active).range(1..=20)); ui.end_row();
                     lab(ui, "connections/file"); ui.add(egui::DragValue::new(&mut d.connections).range(1..=32)).on_hover_text("8–16 is usually fastest. Some hosts allow only 1–2."); ui.end_row();
                     lab(ui, "speed limit KB/s"); ui.add(egui::DragValue::new(&mut d.speed_limit_kbps).range(0..=10_000_000).speed(50)).on_hover_text("0 = unlimited"); ui.end_row();
-                    lab(ui, "watch clipboard"); ui.checkbox(&mut d.clipboard_watch, ""); ui.end_row();
+                    if !crate::plat::ANDROID { lab(ui, "watch clipboard"); ui.checkbox(&mut d.clipboard_watch, ""); ui.end_row(); }
                 });
             });
             ui.add_space(12.0);
             theme::boxed(ui, p, "system", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("gsys").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
-                    lab(ui, "close button"); ui.checkbox(&mut d.close_to_tray, mono("hide to tray instead of quitting (windows)", 11.0, p.faint)); ui.end_row();
-                    lab(ui, "minimize button"); ui.checkbox(&mut d.minimize_to_tray, mono("minimize to tray", 11.0, p.faint)); ui.end_row();
-                    lab(ui, "startup"); ui.checkbox(&mut d.start_with_os, mono("start with windows (quietly, in the tray)", 11.0, p.faint)); ui.end_row();
+                SGrid("gsys").show(ui, |ui| {
+                    if !crate::plat::ANDROID {
+                        lab(ui, "close button"); ui.checkbox(&mut d.close_to_tray, mono("hide to tray instead of quitting (windows)", 11.0, p.faint)); ui.end_row();
+                        lab(ui, "minimize button"); ui.checkbox(&mut d.minimize_to_tray, mono("minimize to tray", 11.0, p.faint)); ui.end_row();
+                        lab(ui, "startup"); ui.checkbox(&mut d.start_with_os, mono("start with windows (quietly, in the tray)", 11.0, p.faint)); ui.end_row();
+                    }
                     lab(ui, "notifications"); ui.checkbox(&mut d.notifications, mono("tell me when downloads finish or fail", 11.0, p.faint)); ui.end_row();
                     lab(ui, "auto-retry"); ui.add(egui::DragValue::new(&mut d.auto_retry).range(0..=10).suffix(" times")).on_hover_text("Failed downloads try again by themselves, waiting a little longer each time"); ui.end_row();
                 });
@@ -1515,12 +1542,12 @@ impl App {
                 ui.label(mono("mega, gofile, mediafire, google drive, dropbox, onedrive, pixeldrain, fuckingfast, datanodes, krakenfiles, 1fichier, wetransfer, itch.io, sourceforge and more are built in.", 11.0, p.faint));
                 lab(ui, "connections per site (site=number, one per line)");
                 ui.add(egui::TextEdit::multiline(&mut d.host_limits).margin(egui::Margin::symmetric(8.0, 5.0)).desired_rows(3).desired_width(f32::INFINITY).font(FontId::monospace(11.5)));
-                egui::Grid::new("ghost").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                SGrid("ghost").show(ui, |ui| {
                     lab(ui, "rules update url");
                     ui.add(egui::TextEdit::singleline(&mut d.rules_url).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("raw link to a hosts.json (optional)", 11.0, p.faint)).desired_width(fit(ui, 360.0)).font(FontId::monospace(11.5)));
                     ui.end_row();
                     lab(ui, "host rules");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.label(mono(engine.rules_status.lock().clone(), 11.0, p.dim));
                         if pill_button(ui, p, "reload / update", false).clicked() {
                             let e = engine.clone();
@@ -1530,7 +1557,7 @@ impl App {
                                 e.refresh_rules().await;
                             });
                         }
-                        if pill_button(ui, p, "edit hosts.json", false).on_hover_text("Fix or add a site yourself — instructions are inside the file").clicked() { open_file(&data_dir().join("hosts.json")); }
+                        if !crate::plat::ANDROID && pill_button(ui, p, "edit hosts.json", false).on_hover_text("Fix or add a site yourself — instructions are inside the file").clicked() { open_file(&data_dir().join("hosts.json")); }
                     });
                     ui.end_row();
                 });
@@ -1538,25 +1565,29 @@ impl App {
             ui.add_space(12.0);
             theme::boxed(ui, p, "torrents", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("gtor").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                SGrid("gtor").show(ui, |ui| {
                     lab(ui, "choose files"); ui.checkbox(&mut d.torrent_pick_files, mono("ask which files to get when a torrent has several", 11.0, p.faint)); ui.end_row();
                     lab(ui, "seed until ratio"); ui.add(egui::DragValue::new(&mut d.seed_ratio).range(0.0..=20.0).speed(0.05).fixed_decimals(1)).on_hover_text("0 = seed forever (only when 'keep seeding' is on)"); ui.end_row();
                 });
             });
             ui.add_space(12.0);
-            theme::boxed(ui, p, "windows integration · updates", |ui| {
+            theme::boxed(ui, p, if crate::plat::ANDROID { "updates" } else { "windows integration · updates" }, |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("gwin").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
-                    lab(ui, "explorer menu"); ui.checkbox(&mut d.explorer_menu, mono("add “Scan with Osmium” when you right-click a file", 11.0, p.faint)); ui.end_row();
-                    lab(ui, "open links"); ui.checkbox(&mut d.default_handler, mono("open magnet links and .torrent files with Osmium", 11.0, p.faint)); ui.end_row();
+                SGrid("gwin").show(ui, |ui| {
+                    if !crate::plat::ANDROID {
+                        lab(ui, "explorer menu"); ui.checkbox(&mut d.explorer_menu, mono("add “Scan with Osmium” when you right-click a file", 11.0, p.faint)); ui.end_row();
+                        lab(ui, "open links"); ui.checkbox(&mut d.default_handler, mono("open magnet links and .torrent files with Osmium", 11.0, p.faint)); ui.end_row();
+                    }
                     lab(ui, "update from"); ui.add(egui::TextEdit::singleline(&mut d.update_repo).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("github owner/name", 11.0, p.faint)).desired_width(fit(ui, 260.0)).font(FontId::monospace(11.5))); ui.end_row();
                     lab(ui, "auto-update");
-                    ui.checkbox(&mut d.auto_install_updates, mono(if crate::update::can_install() { "install new versions by itself when nothing is downloading" } else { "this copy can't update itself — get new versions from the website" }, 11.0, p.faint));
+                    ui.checkbox(&mut d.auto_install_updates, mono(if crate::plat::ANDROID { "check for new versions and offer to install them" } else if crate::update::can_install() { "install new versions by itself when nothing is downloading" } else { "this copy can't update itself — get new versions from the website" }, 11.0, p.faint));
                     ui.end_row();
-                    lab(ui, "keep yt-dlp fresh"); ui.checkbox(&mut d.auto_update_tools, mono("update weekly so video sites keep working", 11.0, p.faint)); ui.end_row();
-                    lab(ui, "portable mode");
-                    ui.label(mono(if crate::engine::is_portable() { "on — settings live next to Osmium.exe" } else { "off — put an empty portable.txt next to Osmium.exe to turn on" }, 11.0, p.faint));
-                    ui.end_row();
+                    if !crate::plat::ANDROID {
+                        lab(ui, "keep yt-dlp fresh"); ui.checkbox(&mut d.auto_update_tools, mono("update weekly so video sites keep working", 11.0, p.faint)); ui.end_row();
+                        lab(ui, "portable mode");
+                        ui.label(mono(if crate::engine::is_portable() { "on — settings live next to Osmium.exe" } else { "off — put an empty portable.txt next to Osmium.exe to turn on" }, 11.0, p.faint));
+                        ui.end_row();
+                    }
                 });
                 if pill_button(ui, p, "check for updates now", false).clicked() {
                     let e = engine.clone();
@@ -1580,18 +1611,18 @@ impl App {
             theme::boxed(ui, p, "alternate speed (turtle mode)", |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(mono("a second, lower limit — switch it from the status bar, or schedule it for when you game or work.", 11.0, p.faint));
-                egui::Grid::new("galt").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                SGrid("galt").show(ui, |ui| {
                     lab(ui, "alt limit KB/s"); ui.add(egui::DragValue::new(&mut d.alt_limit_kbps).range(16..=10_000_000).speed(50)); ui.end_row();
                     lab(ui, "on now"); ui.checkbox(&mut d.alt_enabled, ""); ui.end_row();
                     lab(ui, "schedule");
                     ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.checkbox(&mut d.alt_scheduled, mono("from", 11.0, p.faint));
                             ui.add(egui::DragValue::new(&mut d.alt_from_hour).range(0..=23).suffix(":00"));
                             ui.label(mono("to", 11.0, p.faint));
                             ui.add(egui::DragValue::new(&mut d.alt_to_hour).range(0..=23).suffix(":00"));
                         });
-                        ui.horizontal(|ui| {
+                        row(ui, |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for (i, day) in ["mon", "tue", "wed", "thu", "fri", "sat", "sun"].iter().enumerate() {
                                 let on = d.alt_days[i];
@@ -1605,10 +1636,10 @@ impl App {
             ui.add_space(12.0);
             theme::boxed(ui, p, "extraction", |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("gex").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                SGrid("gex").show(ui, |ui| {
                     lab(ui, "auto-extract"); ui.checkbox(&mut d.auto_extract, mono("unpack .zip/.rar/.7z downloads and multi-part archives when they finish", 11.0, p.faint)); ui.end_row();
                     lab(ui, "after extracting");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         for (v, l, tip) in [("ask", "ask me", "Ask each time whether to delete the archive files"), ("delete", "delete archives", "Send the archive files to the Recycle Bin straight away to save space"), ("keep", "keep archives", "Leave the archive files where they are")] {
                             ui.selectable_value(&mut d.archive_cleanup, v.to_string(), mono(l, 11.5, p.text)).on_hover_text(tip);
                         }
@@ -1627,7 +1658,7 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.label(mono("changes here show up straight away; cancel undoes them", 10.5, p.faint));
                 ui.add_space(4.0);
-                egui::Grid::new("g2").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                SGrid("g2").show(ui, |ui| {
                     lab(ui, "presets");
                     ui.horizontal_wrapped(|ui| {
                         for pr in theme::PRESETS {
@@ -1640,13 +1671,13 @@ impl App {
                     ui.end_row();
                     lab(ui, "see-through"); ui.add(egui::Slider::new(&mut d.opacity, 0.45..=1.0).custom_formatter(|v, _| format!("{:.0}%", (1.0 - v) * 100.0)))
                         .on_hover_text("How much of your desktop shows through the window. Left = more solid."); ui.end_row();
-                    lab(ui, "frosted glass"); ui.checkbox(&mut d.frosted, mono("blur the desktop behind (Windows 10/11)", 11.0, p.faint)); ui.end_row();
+                    if !crate::plat::ANDROID { lab(ui, "frosted glass"); ui.checkbox(&mut d.frosted, mono("blur the desktop behind (Windows 10/11)", 11.0, p.faint)); ui.end_row(); }
                     lab(ui, "accents");
                     ui.add(egui::Slider::new(&mut d.accent_strength, 0.0..=1.0).custom_formatter(|v, _| if v <= 0.0 { "off".into() } else { format!("{:.0}%", v * 100.0) }))
                         .on_hover_text("The faint gold and blue touches. Slide to off for pure black and white.");
                     ui.end_row();
                     lab(ui, "accent colours");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         ui.color_edit_button_srgb(&mut d.accent_a).on_hover_text("First accent (default: dull gold)");
                         ui.color_edit_button_srgb(&mut d.accent_b).on_hover_text("Second accent (default: dusty blue)");
                         if small(ui, p, mono("default", 11.0, p.dim)).on_hover_text("Back to dull gold and dusty blue").clicked() {
@@ -1656,7 +1687,7 @@ impl App {
                     });
                     ui.end_row();
                     lab(ui, "base colours");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let dark = d.theme == Theme::Dark;
                         let base = theme::pal(d.theme, 1.0);
                         let (bg, ink) = if dark { (&mut d.dark_bg, &mut d.dark_ink) } else { (&mut d.light_bg, &mut d.light_ink) };
@@ -1671,7 +1702,7 @@ impl App {
                     lab(ui, "background glow"); ui.checkbox(&mut d.backdrop, mono("a faint wash of your accent colours behind everything", 11.0, p.faint)); ui.end_row();
                     lab(ui, "hover accents"); ui.checkbox(&mut d.hover_accents, mono("tint a few buttons when the pointer is over them", 11.0, p.faint)); ui.end_row();
                     lab(ui, "font");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         let shown = if theme::font_file(&d.font).is_some() || d.font.starts_with("Built-in") { d.font.clone() } else { format!("{} (not installed)", d.font) };
                         let shown = std::path::Path::new(&shown).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or(shown);
                         egui::ComboBox::from_id_salt("font").selected_text(mono(shown, 12.0, p.text)).width(190.0).show_ui(ui, |ui| {
@@ -1681,13 +1712,13 @@ impl App {
                                 ui.add_enabled_ui(have, |ui| { ui.selectable_value(&mut d.font, name.to_string(), mono(label, 12.0, p.text)); });
                             }
                         });
-                        if small(ui, p, mono("other font file…", 11.0, p.dim)).on_hover_text("Use any .ttf or .otf font file on your PC").clicked() {
+                        if !crate::plat::ANDROID && small(ui, p, mono("other font file…", 11.0, p.dim)).on_hover_text("Use any .ttf or .otf font file on your PC").clicked() {
                             if let Some(f) = crate::plat::FileDialog::new().add_filter("Font", &["ttf", "otf", "ttc"]).pick_file() { d.font = f.to_string_lossy().to_string(); }
                         }
                     });
                     ui.end_row();
                     lab(ui, "text style");
-                    ui.horizontal(|ui| {
+                    row(ui, |ui| {
                         for (v, l, tip) in [("lower", "lowercase", "Osmium's quiet default: all lowercase"), ("title", "Title Case", "First Letter Of Every Word Capitalised"), ("sentence", "Sentence case", "Only the first letter capitalised")] {
                             if ui.selectable_label(d.text_case == v, RichText::new(l).family(FontFamily::Monospace).size(11.5).color(p.text)).on_hover_text(tip).clicked() { d.text_case = v.to_string(); }
                         }
@@ -1713,30 +1744,32 @@ impl App {
             theme::boxed(ui, p, "safety · virustotal", |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(mono("a free key lets osmium ask 70+ antivirus engines about each file.", 11.0, p.faint));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.hyperlink_to(mono("get a free key ↗", 11.0, p.text), "https://www.virustotal.com/gui/join-us");
                     ui.label(mono("→ sign up → profile → API key", 11.0, p.faint));
                     if text_button(ui, mono("step-by-step guide", 11.0, p.dim), p.text).clicked() { open_vt_guide = true; }
                 });
-                egui::Grid::new("g3").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                SGrid("g3").show(ui, |ui| {
                     lab(ui, "api key"); ui.add(egui::TextEdit::singleline(&mut d.vt_api_key).margin(egui::Margin::symmetric(8.0, 5.0)).password(true).desired_width(fit(ui, 360.0)).font(FontId::monospace(12.0))); ui.end_row();
                     lab(ui, "auto-check"); ui.checkbox(&mut d.auto_scan, mono("scan every finished download", 11.0, p.faint)); ui.end_row();
                     lab(ui, "upload unknown"); ui.checkbox(&mut d.vt_upload, mono("send files VirusTotal hasn't seen (they become public to researchers)", 11.0, p.faint)); ui.end_row();
                 });
             });
             ui.add_space(12.0);
-            theme::boxed(ui, p, "torrents · videos", |ui| {
+            theme::boxed(ui, p, if crate::plat::ANDROID { "torrents" } else { "torrents · videos" }, |ui| {
                 ui.set_width(ui.available_width());
-                egui::Grid::new("g4").num_columns(2).min_col_width(150.0).spacing([14.0, 8.0]).show(ui, |ui| {
+                SGrid("g4").show(ui, |ui| {
                     lab(ui, "keep seeding"); ui.checkbox(&mut d.seed_after_download, mono("share finished torrents back", 11.0, p.faint)); ui.end_row();
                     lab(ui, "torrent port"); ui.add(egui::DragValue::new(&mut d.torrent_listen_port).range(1024..=65535)); ui.end_row();
-                    lab(ui, "video quality");
-                    egui::ComboBox::from_id_salt("deffmt").selected_text(mono(d.default_media_format.label(), 12.0, p.text)).show_ui(ui, |ui| {
-                        for f in MediaFormat::ALL { ui.selectable_value(&mut d.default_media_format, f, f.label()); }
-                    });
-                    ui.end_row();
+                    if !crate::plat::ANDROID {
+                        lab(ui, "video quality");
+                        egui::ComboBox::from_id_salt("deffmt").selected_text(mono(d.default_media_format.label(), 12.0, p.text)).show_ui(ui, |ui| {
+                            for f in MediaFormat::ALL { ui.selectable_value(&mut d.default_media_format, f, f.label()); }
+                        });
+                        ui.end_row();
+                    }
                 });
-                ui.horizontal(|ui| {
+                if !crate::plat::ANDROID { ui.horizontal_wrapped(|ui| {
                     ui.label(mono(engine.ytdlp_status.lock().clone(), 11.0, p.dim));
                     if pill_button(ui, p, "install / update yt-dlp", false).clicked() {
                         *engine.ytdlp_status.lock() = "downloading yt-dlp…".into();
@@ -1751,22 +1784,25 @@ impl App {
                         });
                     }
                     if pill_button(ui, p, "data folder", false).clicked() { reveal(&data_dir()); }
-                });
+                }); }
             });
             });
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 if pill_button(ui, p, "save", true).on_hover_text("Keep these settings").clicked() { save = true; }
                 if small(ui, p, mono("export…", 11.5, p.dim)).on_hover_text("Save all settings to a file, to back them up or move them to another PC. Your VirusTotal key is left out.").clicked() {
                     if let Some(f) = crate::plat::FileDialog::new().set_file_name("osmium-settings.json").add_filter("Osmium settings", &["json"]).save_file() {
                         let mut out = self.draft.clone();
                         out.vt_api_key.clear();
                         let ok = serde_json::to_string_pretty(&out).ok().and_then(|j| std::fs::write(&f, j).ok()).is_some();
-                        self.toast(if ok { "settings exported" } else { "couldn't save that file" }, ok);
+                        let msg = if !ok { "couldn't save that file".to_string() } else if crate::plat::ANDROID { format!("saved to {}", f.display()) } else { "settings exported".into() };
+                        self.toast(msg, ok);
                     }
                 }
                 if small(ui, p, mono("import…", 11.5, p.dim)).on_hover_text("Load settings from a file you exported. Nothing changes until you press save.").clicked() {
-                    if let Some(f) = crate::plat::FileDialog::new().add_filter("Osmium settings", &["json"]).pick_file() {
+                    let picked = crate::plat::FileDialog::new().add_filter("Osmium settings", &["json"]).pick_file();
+                    if picked.is_none() && crate::plat::ANDROID { self.toast("put osmium-settings.json in Download/Osmium first", false); }
+                    if let Some(f) = picked {
                         match std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<crate::engine::Settings>(&b).ok()) {
                             Some(mut imported) => {
                                 if imported.vt_api_key.is_empty() { imported.vt_api_key = self.draft.vt_api_key.clone(); }
@@ -1866,14 +1902,19 @@ impl App {
         let sum = |from: u64| hist.iter().filter(|h| h.finished >= from).map(|h| h.size).sum::<u64>();
         let (t_day, t_week, t_all) = (sum(today_start), sum(today_start.saturating_sub(6 * day)), sum(0));
         window("history", p).open(&mut open).default_width(720.0).default_height(560.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
-            // Totals
+            // Totals: three tiles side by side (narrower on phones).
+            let narrow = theme::narrow();
+            let tile_w = if narrow { ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0 - 22.0).max(60.0) } else { 150.0 };
             ui.horizontal(|ui| {
                 for (label, v, n) in [("today", t_day, hist.iter().filter(|h| h.finished >= today_start).count()), ("last 7 days", t_week, hist.iter().filter(|h| h.finished >= today_start.saturating_sub(6 * day)).count()), ("all time", t_all, hist.len())] {
-                    egui::Frame::none().fill(p.card).stroke(Stroke::new(1.0_f32, p.line)).rounding(Rounding::same(6.0 * p.round)).inner_margin(egui::Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
-                        ui.set_min_width(150.0);
-                        ui.label(mono(label, 11.0, p.faint));
-                        ui.label(raw(fmt_bytes(v), 18.0, p.text));
-                        ui.label(mono(format!("{n} file{}", if n == 1 { "" } else { "s" }), 11.0, p.dim));
+                    egui::Frame::none().fill(p.card).stroke(Stroke::new(1.0_f32, p.line)).rounding(Rounding::same(6.0 * p.round)).inner_margin(egui::Margin::symmetric(if narrow { 11.0 } else { 14.0 }, 10.0)).show(ui, |ui| {
+                        ui.set_min_width(tile_w);
+                        ui.set_max_width(tile_w);
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(mono(label, 11.0, p.faint)).truncate());
+                            ui.add(egui::Label::new(raw(fmt_bytes(v), if narrow { 14.5 } else { 18.0 }, p.text)).extend());
+                            ui.label(mono(format!("{n} file{}", if n == 1 { "" } else { "s" }), 11.0, p.dim));
+                        });
                     });
                 }
             });
@@ -1923,8 +1964,9 @@ impl App {
                 ui.add_space(10.0);
             }
             // Searchable list
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.history_search).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("search history", 12.0, p.faint)).desired_width(fit(ui, 260.0)).font(FontId::monospace(12.0)));
+            row(ui, |ui| {
+                let sw = if narrow { (ui.available_width() - 130.0).max(100.0) } else { fit(ui, 260.0) };
+                ui.add(egui::TextEdit::singleline(&mut self.history_search).margin(egui::Margin::symmetric(8.0, 5.0)).hint_text(mono("search history", 12.0, p.faint)).desired_width(sw).font(FontId::monospace(12.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if small(ui, p, mono("clear history", 11.0, p.dim)).on_hover_text("Forget the list. Your files stay where they are.").clicked() { self.engine.clear_history(); }
                 });
@@ -1935,13 +1977,36 @@ impl App {
                 let items: Vec<_> = hist.iter().rev().filter(|h| q.is_empty() || h.name.to_lowercase().contains(&q) || h.host.contains(&q)).take(500).collect();
                 if items.is_empty() { ui.label(mono(if hist.is_empty() { "nothing downloaded yet" } else { "no matches" }, 12.0, p.faint)); }
                 for h in items {
-                    ui.horizontal(|ui| {
+                    if narrow {
+                        // Phones: name and size on one line, when and where on the next, with the buttons.
+                        let when = chrono::DateTime::from_timestamp(h.finished as i64, 0).map(|d| d.with_timezone(&chrono::Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
+                        ui.horizontal(|ui| {
+                            let w = (ui.available_width() - 90.0).max(60.0);
+                            ui.allocate_ui_with_layout(Vec2::new(w, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_min_width(w);
+                                ui.add(egui::Label::new(raw(h.name.as_str(), 12.5, p.text)).truncate());
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { ui.label(raw(fmt_bytes(h.size), 11.0, p.dim)); });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(raw(format!("{when} · {}", h.host), 11.0, p.faint)).truncate());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if small(ui, p, mono("again", 11.5, p.dim)).clicked() { self.open_add(h.source.clone()); self.add_skip_known = false; }
+                                if h.path.is_file() && small(ui, p, mono("open", 11.5, p.dim)).clicked() { open_file(&h.path); }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        continue;
+                    }
+                    row(ui, |ui| {
                         let when = chrono::DateTime::from_timestamp(h.finished as i64, 0).map(|d| d.with_timezone(&chrono::Local).format("%d %b %H:%M").to_string()).unwrap_or_default();
                         let cell = |ui: &mut egui::Ui, w: f32, t: RichText| -> egui::Response {
                             ui.allocate_ui_with_layout(Vec2::new(w, 20.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(w); ui.add(egui::Label::new(t).truncate()) }).inner
                         };
+                        // The name column gives way so the buttons never cover the site name.
+                        let name_w = (ui.available_width() - 104.0 - 86.0 - 120.0 - 150.0).clamp(100.0, 250.0);
                         cell(ui, 104.0, raw(when, 11.0, p.faint));
-                        cell(ui, 250.0, raw(h.name.as_str(), 12.0, p.text)).on_hover_text(h.path.display().to_string());
+                        cell(ui, name_w, raw(h.name.as_str(), 12.0, p.text)).on_hover_text(h.path.display().to_string());
                         cell(ui, 86.0, raw(fmt_bytes(h.size), 11.0, p.dim));
                         cell(ui, 120.0, raw(h.host.as_str(), 11.0, p.faint));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2256,7 +2321,7 @@ impl App {
         window("guide", p).open(&mut open).default_width(640.0).default_height(470.0).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             theme::logo_prompt(ui, p, "--help");
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            row(ui, |ui| {
                 for (t, n) in [(GuideTab::Start, "start"), (GuideTab::Multipart, "multi-part"), (GuideTab::Hosts, "hosts"), (GuideTab::Torrents, "torrents"), (GuideTab::Videos, "videos"), (GuideTab::Safety, "safety"), (GuideTab::VirusTotal, "virustotal"), (GuideTab::Help, "help")] {
                     let sel = self.guide_tab == t;
                     if ui.add(egui::Button::new(mono(n, 12.0, if sel { p.bg.to_opaque() } else { p.dim })).fill(if sel { p.fill } else { Color32::TRANSPARENT })).clicked() { self.guide_tab = t; }
@@ -2371,7 +2436,7 @@ const FILTERS: [(Filter, &str); 6] = [(Filter::All, "all"), (Filter::Active, "ac
 impl App {
     /// Phone header: logo, live speed, and the settings/guide/theme buttons. No window buttons.
     fn phone_title(&mut self, ctx: &egui::Context, p: &Pal, engine: &Arc<Engine>, settings: &Settings) {
-        egui::TopBottomPanel::top("title").exact_height(58.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 8.0, top: 10.0, bottom: 4.0 })).show(ctx, |ui| {
+        egui::TopBottomPanel::top("title").exact_height(86.0).frame(egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 8.0, top: 10.0, bottom: 4.0 })).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 theme::logo(ui, p, 0.82, p.text, true);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2385,15 +2450,18 @@ impl App {
                         s.theme = if s.theme == Theme::Dark { Theme::Light } else { Theme::Dark };
                         engine.apply_settings(s);
                     }
-                    ui.add_space(6.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(4.0);
-                        let sp = engine.total_speed();
-                        ui.label(mono(if sp > 1.0 { fmt_speed(sp) } else { "idle".into() }, 13.5, p.text));
-                        let hist: Vec<f32> = engine.speed_hist.lock().iter().cloned().collect();
-                        let w = (ui.available_width()).clamp(40.0, 120.0);
-                        theme::spectrum(ui, p, &hist, w, 14.0, self.started.elapsed().as_secs_f64());
-                    });
+                });
+            });
+            // The speed graph runs the full width under the name, with the current speed at its end.
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let sp = engine.total_speed();
+                let label = if sp > 1.0 { fmt_speed(sp) } else { "idle".into() };
+                let hist: Vec<f32> = engine.speed_hist.lock().iter().cloned().collect();
+                let w = (ui.available_width() - 96.0).max(60.0);
+                theme::spectrum(ui, p, &hist, w, 18.0, self.started.elapsed().as_secs_f64());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(mono(label, 12.5, if sp > 1.0 { p.text } else { p.dim }));
                 });
             });
         });
@@ -2519,17 +2587,23 @@ fn job_card(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>,
             None if j.downloaded > 0 => fmt_bytes(j.downloaded),
             None => "—".into(),
         };
-        let mut nums = vec![if j.total.is_some() || j.status == Status::Done { format!("{:.1}%", frac * 100.0) } else { "···".into() }, size];
+        // Only the numbers that mean something yet.
+        let mut nums: Vec<String> = Vec::new();
+        if j.total.is_some() || j.status == Status::Done { nums.push(format!("{:.1}%", frac * 100.0)); }
+        if size != "—" { nums.push(size); }
         if j.status.is_active() && j.speed > 0.0 { nums.push(fmt_speed(j.speed)); nums.push(fmt_eta(j.eta_secs())); }
-        ui.add(egui::Label::new(raw(nums.join(" · "), 12.0, p.dim)).truncate());
+        if !nums.is_empty() { ui.add(egui::Label::new(raw(nums.join(" · "), 12.0, p.dim)).truncate()); }
         let mut st = match &j.status { Status::Failed(_) => "failed".to_string(), s => s.label().to_lowercase() };
         if !j.detail.is_empty() { st = format!("{st} · {}", j.detail); }
         ui.add(egui::Label::new(mono(st, 12.0, status_color(p, &j.status))).truncate());
         if let Some(x) = &ex.0 { ui.label(mono(format!("unpacking · {x}"), 11.5, p.blue)); }
-        if let Some(x) = &ex.1 { ui.add(egui::Label::new(mono(format!("couldn't unpack: {x}"), 11.5, p.red)).wrap()); }
-        if let Status::Failed(e) = &j.status { ui.add(egui::Label::new(mono(e, 11.5, p.red)).wrap()); }
+        if let Some(x) = &ex.1 { ui.add(egui::Label::new(raw(format!("couldn't unpack: {x}"), 11.5, p.red)).wrap()); }
+        if let Status::Failed(e) = &j.status {
+            let e = if crate::plat::ANDROID { e.replace("press “solve it here”", "press “open in browser”") } else { e.clone() };
+            ui.add(egui::Label::new(raw(e, 11.5, p.red)).wrap());
+        }
         if let Some(s) = &j.scan {
-            if s.verdict >= Verdict::Caution { ui.add(egui::Label::new(mono(&s.headline, 11.5, verdict_color(p, s.verdict))).wrap()); }
+            if s.verdict >= Verdict::Caution { ui.add(egui::Label::new(raw(&s.headline, 11.5, verdict_color(p, s.verdict))).wrap()); }
         }
         ui.add_space(2.0);
         ui.horizontal(|ui| {

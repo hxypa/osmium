@@ -36,20 +36,28 @@ impl Clip {
 pub use rfd::FileDialog;
 
 /// Phones have no desktop-style file picker here; folders are typed in, and files come in by sharing.
+/// Saving a named file (like a settings export) goes to Download/Osmium, and opening one reads it back from there.
 #[cfg(target_os = "android")]
 #[derive(Default)]
-pub struct FileDialog;
+pub struct FileDialog { name: Option<String>, json: bool }
 
 #[cfg(target_os = "android")]
 impl FileDialog {
-    pub fn new() -> Self { FileDialog }
-    pub fn add_filter(self, _: &str, _: &[&str]) -> Self { self }
+    pub fn new() -> Self { FileDialog::default() }
+    pub fn add_filter(mut self, _: &str, exts: &[&str]) -> Self { self.json |= exts.contains(&"json"); self }
     pub fn set_directory(self, _: impl AsRef<Path>) -> Self { self }
-    pub fn set_file_name(self, _: impl Into<String>) -> Self { self }
-    pub fn pick_file(self) -> Option<PathBuf> { None }
+    pub fn set_file_name(mut self, n: impl Into<String>) -> Self { self.name = Some(n.into()); self }
+    pub fn pick_file(self) -> Option<PathBuf> {
+        let f = downloads_dir()?.join("osmium-settings.json");
+        (self.json && f.is_file()).then_some(f)
+    }
     pub fn pick_files(self) -> Option<Vec<PathBuf>> { None }
     pub fn pick_folder(self) -> Option<PathBuf> { None }
-    pub fn save_file(self) -> Option<PathBuf> { None }
+    pub fn save_file(self) -> Option<PathBuf> {
+        let d = downloads_dir()?;
+        let _ = std::fs::create_dir_all(&d);
+        Some(d.join(self.name?))
+    }
 }
 
 // ---------------------------------------------------------------- links, files, notifications

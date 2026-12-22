@@ -93,7 +93,7 @@ fn main() {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Osmium by hxypa")
             .with_inner_size([1180.0, 720.0])
-            .with_min_inner_size([820.0, 460.0])
+            .with_min_inner_size([380.0, 460.0])
             .with_drag_and_drop(true)
             .with_transparent(true)
             .with_decorations(false)
