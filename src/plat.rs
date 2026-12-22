@@ -200,7 +200,8 @@ mod android {
     fn with<R>(f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<R>) -> Option<R> {
         let ctx = ndk_context::android_context();
         let vm = match unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) } { Ok(v) => v, Err(e) => { log::warn!("no java vm: {e}"); return None; } };
-        let mut env = match vm.attach_current_thread() { Ok(e) => e, Err(e) => { log::warn!("couldn't attach to java: {e}"); return None; } };
+        // Stay attached: detaching a thread Android attached itself would break it.
+        let mut env = match vm.attach_current_thread_permanently() { Ok(e) => e, Err(e) => { log::warn!("couldn't attach to java: {e}"); return None; } };
         let ptr = ACTIVITY.load(Ordering::Acquire);
         if ptr.is_null() { return None; }
         let act = unsafe { JObject::from_raw(ptr.cast()) };

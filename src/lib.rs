@@ -37,7 +37,9 @@ fn android_main(app: android_activity::AndroidApp) {
     let (_, engine) = ENGINE.get_or_init(|| {
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
         let engine = engine::Engine::new(rt.handle().clone());
+        log::info!("engine ready");
         engine.start();
+        log::info!("engine started");
         (rt, engine)
     });
     let e2 = engine.clone();
@@ -49,7 +51,9 @@ fn android_main(app: android_activity::AndroidApp) {
         persistence_path: Some(engine::data_dir().join("window.ron")),
         ..Default::default()
     };
-    let _ = eframe::run_native("Osmium", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, e2, false)))));
+    log::info!("opening the window");
+    let r = eframe::run_native("Osmium", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, e2, false)))));
+    log::info!("window closed: {:?}", r.err());
     engine.save();
 }
 
