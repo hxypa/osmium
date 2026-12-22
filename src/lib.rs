@@ -26,6 +26,7 @@ static ENGINE: OnceLock<(tokio::runtime::Runtime, Arc<engine::Engine>)> = OnceLo
 
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
+    plat::set_activity(app.activity_as_ptr());
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("osmium"));
     // Keep a note of crashes (in the phone's log too) so what went wrong can be found later.
     std::panic::set_hook(Box::new(|info| {

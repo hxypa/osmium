@@ -175,6 +175,13 @@ impl App {
 
     /// Escape (or the phone's back button): closes whatever is on top. False when nothing was open.
     fn close_top(&mut self) -> bool {
+        if !self.engine.settings.lock().setup_done {
+            // Back on the welcome screen skips it (everything can still be changed in settings).
+            let mut st = self.engine.settings.lock().clone();
+            st.setup_done = true;
+            self.engine.apply_settings(st);
+            return true;
+        }
         if self.confirm_remove.is_some() { self.confirm_remove = None; }
         else if self.pick_files.is_some() { self.pick_files = None; }
         else if !self.selected.is_empty() && !self.add_open && !self.settings_open && self.report.is_none() && !self.guide_open { self.selected.clear(); }
@@ -1067,7 +1074,13 @@ impl eframe::App for App {
             painter.rect_filled(screen, Rounding::same(round), p.bg.to_opaque().gamma_multiply(0.92));
             painter.text(screen.center(), egui::Align2::CENTER_CENTER, "drop .torrent / link list / any file to scan", FontId::monospace(18.0), p.text);
         }
-        if !maximized { resize_edges(ctx); }
+        if !maximized && !crate::plat::ANDROID { resize_edges(ctx); }
+        // Phones: links and copied text go through Osmium's own Java helpers.
+        if crate::plat::ANDROID {
+            if let Some(u) = ctx.output_mut(|o| o.open_url.take()) { crate::plat::open_url(&u.url); }
+            let copied = ctx.output_mut(|o| std::mem::take(&mut o.copied_text));
+            if !copied.is_empty() { if let Some(c) = self.clip.as_mut() { let _ = c.set_text(copied); } }
+        }
         ctx.request_repaint_after(Duration::from_millis(if engine.total_speed() > 0.0 { 120 } else { 400 }));
     }
 
@@ -1476,7 +1489,9 @@ impl App {
                 let r = ui.add(egui::Button::new(mono(label, 12.5, ink)).fill(fill).stroke(Stroke::new(1.0_f32, if can { p.fill } else { p.dim.gamma_multiply(0.6) }))
                     .rounding(Rounding::same(5.0 * p.round)).sense(if can { Sense::click() } else { Sense::hover() }));
                 let r = if can { r } else { r.on_hover_text("Paste or type at least one link first") };
-                if r.clicked() {
+                // Enter starts it too, unless you're typing in a box.
+                let enter = can && ui.ctx().memory(|m| m.focused().is_none()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if r.clicked() || enter {
                     let pkg = if self.add_package.trim().is_empty() { suggestion.clone() } else { Some(self.add_package.trim().to_string()) };
                     let (n, rejected) = self.engine.add(AddRequest {
                         links: links.clone(), package: pkg, dir: Some(self.add_dir.clone().into()),

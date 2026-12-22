@@ -179,10 +179,21 @@ pub fn downloads_dir() -> Option<PathBuf> {
 
 // ---------------------------------------------------------------- JNI
 
+/// Android: remember Osmium's screen (the activity), which is where the Java helpers live.
+#[cfg(target_os = "android")]
+pub fn set_activity(ptr: *mut std::ffi::c_void) {
+    android::ACTIVITY.store(ptr, std::sync::atomic::Ordering::Release);
+}
+
 #[cfg(target_os = "android")]
 mod android {
     use jni::objects::{JObject, JString, JValue};
     use jni::JNIEnv;
+    use std::sync::atomic::{AtomicPtr, Ordering};
+
+    /// The OsmiumActivity object (a global reference owned by Android). The context that
+    /// ndk-context offers is the Application, which doesn't have Osmium's helper methods.
+    pub static ACTIVITY: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 
     /// Runs `f` with the Java activity. Errors (and Java exceptions) are swallowed: a missing
     /// clipboard or notification must never take the app down.
@@ -190,7 +201,9 @@ mod android {
         let ctx = ndk_context::android_context();
         let vm = match unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) } { Ok(v) => v, Err(e) => { log::warn!("no java vm: {e}"); return None; } };
         let mut env = match vm.attach_current_thread() { Ok(e) => e, Err(e) => { log::warn!("couldn't attach to java: {e}"); return None; } };
-        let act = unsafe { JObject::from_raw(ctx.context().cast()) };
+        let ptr = ACTIVITY.load(Ordering::Acquire);
+        if ptr.is_null() { return None; }
+        let act = unsafe { JObject::from_raw(ptr.cast()) };
         let r = f(&mut env, &act);
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_describe();
