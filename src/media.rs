@@ -128,6 +128,9 @@ fn format_args(f: MediaFormat, has_ffmpeg: bool) -> Vec<String> {
 pub async fn run(ctl: &JobCtl) -> Result<()> {
     let engine = ctl.engine.clone();
     let job = ctl.job().context("job removed")?;
+    if crate::plat::ANDROID {
+        anyhow::bail!("video sites need Osmium on a computer for now (yt-dlp doesn't run on phones)");
+    }
     let mut bin = ytdlp(&engine);
     if bin.is_none() {
         ctl.set_detail("installing yt-dlp…");

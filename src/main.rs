@@ -16,6 +16,7 @@ mod solve;
 mod torrent;
 mod ui;
 mod util;
+mod plat;
 
 use engine::{AddRequest, Engine, Settings, Status};
 use std::time::Duration;

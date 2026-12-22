@@ -30,7 +30,7 @@ pub struct App {
     add_paused: bool,
     settings_open: bool,
     draft: Settings,
-    clip: Option<arboard::Clipboard>,
+    clip: Option<crate::plat::Clip>,
     last_clip: String,
     last_clip_check: Instant,
     confirm_remove: Option<(Vec<u64>, String)>,
@@ -69,6 +69,10 @@ pub struct App {
     setup_step: usize,
     settings_close_requested: bool,
     zoom_applied: f32,
+    /// Phone state: on-screen keyboard shown, and the last background-notification text sent.
+    keyboard_shown: bool,
+    busy_note: String,
+    busy_check: Instant,
 }
 
 impl App {
@@ -77,8 +81,9 @@ impl App {
         *engine.repaint.lock() = Some(Box::new(move || ctx.request_repaint()));
         let font = engine.settings.lock().font.clone();
         theme::install_fonts(&cc.egui_ctx, &font);
-        let mut clip = arboard::Clipboard::new().ok();
-        let last_clip = clip.as_mut().and_then(|c| c.get_text().ok()).unwrap_or_default();
+        let mut clip = crate::plat::Clip::new();
+        // Phones announce every clipboard read, so Osmium only reads it when you press paste there.
+        let last_clip = if crate::plat::ANDROID { String::new() } else { clip.as_mut().and_then(|c| c.get_text().ok()).unwrap_or_default() };
         let settings = engine.settings.lock().clone();
         let first = !settings.seen_guide;
         if first {
@@ -122,6 +127,9 @@ impl App {
             cleanup_remember: false,
             font_applied: font.clone(),
             zoom_applied: 1.0,
+            keyboard_shown: false,
+            busy_note: String::new(),
+            busy_check: Instant::now(),
             applied: None,
             started: Instant::now(),
             tray: None,
@@ -159,8 +167,42 @@ impl App {
         self.add_open = true;
     }
 
+    /// Escape (or the phone's back button): closes whatever is on top. False when nothing was open.
+    fn close_top(&mut self) -> bool {
+        if self.confirm_remove.is_some() { self.confirm_remove = None; }
+        else if self.pick_files.is_some() { self.pick_files = None; }
+        else if !self.selected.is_empty() && !self.add_open && !self.settings_open && self.report.is_none() && !self.guide_open { self.selected.clear(); }
+        else if self.add_open { self.add_open = false; }
+        else if self.settings_open { self.settings_close_requested = true; }
+        else if self.report.is_some() { self.report = None; }
+        else if self.history_open { self.history_open = false; }
+        else if self.guide_open { self.guide_open = false; }
+        else { return false; }
+        true
+    }
+
+    /// Phone-only chores, once a frame: back button, keyboard, shared links, background notification.
+    fn phone_frame(&mut self, ctx: &egui::Context) {
+        if !crate::plat::ANDROID { return; }
+        if crate::plat::take_back() && !self.close_top() { crate::plat::to_background(); }
+        if let Some(t) = crate::plat::take_shared() {
+            if extract_links(&t).is_empty() { self.toast("nothing to download in what was shared", false); } else { self.open_add(t); }
+        }
+        let wants = ctx.wants_keyboard_input();
+        if wants != self.keyboard_shown { self.keyboard_shown = wants; crate::plat::show_keyboard(wants); }
+        if self.busy_check.elapsed() > Duration::from_secs(2) {
+            self.busy_check = Instant::now();
+            let note = busy_note(&self.engine);
+            // Start the background service when downloads begin; it then keeps itself up to date and stops on its own.
+            if !note.is_empty() && self.busy_note.is_empty() { crate::plat::keep_alive(true, &note); }
+            self.busy_note = note;
+        }
+        // Java can't wake the screen up for new shares or back presses, so look again shortly.
+        ctx.request_repaint_after(Duration::from_millis(250));
+    }
+
     fn check_clipboard(&mut self) {
-        if !self.engine.settings.lock().clipboard_watch || self.last_clip_check.elapsed() < Duration::from_millis(900) { return; }
+        if crate::plat::ANDROID || !self.engine.settings.lock().clipboard_watch || self.last_clip_check.elapsed() < Duration::from_millis(900) { return; }
         self.last_clip_check = Instant::now();
         let Some(c) = self.clip.as_mut() else { return };
         let Ok(t) = c.get_text() else { return };
@@ -207,6 +249,7 @@ impl App {
         if self.applied.as_deref() == Some(key.as_str()) { return; }
         theme::apply(ctx, p);
         // Frosted glass behind the window (Windows 10/11). Other systems just get transparency.
+        #[cfg(not(target_os = "android"))]
         if s.frosted {
             let tint = if p.dark { (12, 13, 15, 96) } else { (240, 239, 235, 60) };
             if window_vibrancy::apply_acrylic(frame, Some(tint)).is_err() {
@@ -216,6 +259,8 @@ impl App {
             let _ = window_vibrancy::clear_acrylic(frame);
             let _ = window_vibrancy::clear_blur(frame);
         }
+        #[cfg(target_os = "android")]
+        let _ = frame;
         self.applied = Some(key);
     }
 }
@@ -476,6 +521,7 @@ impl eframe::App for App {
                 if self.tray.is_some() { crate::tray::hide(); } else { ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)); }
             }
         }
+        self.phone_frame(ctx);
         if let Some(t) = &self.tray {
             if self.last_tooltip.elapsed() > Duration::from_secs(1) {
                 self.last_tooltip = Instant::now();
@@ -506,14 +552,7 @@ impl eframe::App for App {
             }
             if !typing && i.consume_key(Modifiers::COMMAND, Key::A) { self.selected = self.order.iter().copied().collect(); }
             if i.consume_key(Modifiers::COMMAND, Key::H) { self.history_open = !self.history_open; }
-            if i.consume_key(Modifiers::NONE, Key::Escape) {
-                if self.confirm_remove.is_some() { self.confirm_remove = None; }
-                else if !self.selected.is_empty() && !self.add_open && !self.settings_open && self.report.is_none() && !self.guide_open { self.selected.clear(); }
-                else if self.add_open { self.add_open = false; }
-                else if self.settings_open { self.settings_close_requested = true; }
-                else if self.report.is_some() { self.report = None; }
-                else if self.guide_open { self.guide_open = false; }
-            }
+            if i.consume_key(Modifiers::NONE, Key::Escape) { self.close_top(); }
         });
         if !typing {
             let pasted: Option<String> = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Paste(t) = e { Some(t.clone()) } else { None }));
@@ -621,13 +660,13 @@ impl eframe::App for App {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if pill_button(ui, &p, "+ add links", true).on_hover_text("Paste any links: host links, magnets, YouTube…").clicked() { self.open_add(String::new()); }
                 if pill_button(ui, &p, "torrent…", false).on_hover_text("Open a .torrent file from your computer").clicked() {
-                    if let Some(files) = rfd::FileDialog::new().add_filter("Torrent", &["torrent"]).pick_files() {
+                    if let Some(files) = crate::plat::FileDialog::new().add_filter("Torrent", &["torrent"]).pick_files() {
                         self.open_add(files.iter().map(|p| p.to_string_lossy().to_string()).collect::<Vec<_>>().join("\n"));
                     }
                 }
                 if pill_button(ui, &p, "history", false).on_hover_text("Everything you've downloaded, with totals and the fastest sites (Ctrl+H)").clicked() { self.history_open = true; }
                 if pill_button(ui, &p, "scan…", false).on_hover_text("Check any file on your computer for malware").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().pick_file() {
+                    if let Some(f) = crate::plat::FileDialog::new().pick_file() {
                         engine.scan_any(f);
                         self.report = Some(ReportTarget::Manual);
                     }
@@ -666,16 +705,22 @@ impl eframe::App for App {
                     if let Some(err) = engine.update_error.lock().clone() {
                         ui.label(mono(format!("update failed: {err}"), 11.0, p.red));
                     }
-                    if self.updating {
+                    if self.updating && crate::update::HANDED_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+                        ui.label(mono("confirm the install on your phone", 11.5, p.dim));
+                        if pill_button(ui, &p, "again", false).on_hover_text("Shows the install prompt again").clicked() {
+                            crate::update::HANDED_OFF.store(false, std::sync::atomic::Ordering::Relaxed);
+                            self.updating = false;
+                        }
+                    } else if self.updating {
                         ui.label(mono("downloading update…", 11.5, p.dim));
                     } else if !crate::update::can_install() {
                         if pill_button(ui, &p, "get it", true).on_hover_text("Opens the download page").clicked() { ctx.open_url(egui::OpenUrl::new_tab(&a.url)); }
                         if pill_button(ui, &p, "later", false).clicked() { self.update_dismissed = true; }
                     } else {
-                        if engine.settings.lock().auto_install_updates {
+                        if engine.settings.lock().auto_install_updates && !crate::plat::ANDROID {
                             ui.label(mono(if engine.busy() { "installs by itself when downloads finish" } else { "installing in a moment…" }, 11.0, p.faint));
                         }
-                        if pill_button(ui, &p, "install + restart", true).clicked() {
+                        if pill_button(ui, &p, if crate::plat::ANDROID { "install" } else { "install + restart" }, true).clicked() {
                             self.updating = true;
                             let e = engine.clone();
                             let a2 = a.clone();
@@ -965,15 +1010,22 @@ impl eframe::App for App {
     }
 }
 
+/// "2 downloading · 4.1 MB/s · 37%", or empty when nothing is downloading.
+pub fn busy_note(engine: &Engine) -> String {
+    let jobs = engine.snapshot();
+    let active: Vec<_> = jobs.iter().filter(|j| j.status.is_active()).collect();
+    if active.is_empty() { return String::new(); }
+    let (done, total) = active.iter().fold((0u64, 0u64), |(d, t), j| (d + j.downloaded, t + j.total.unwrap_or(0)));
+    let pct = if total > 0 { format!(" · {}%", done * 100 / total) } else { String::new() };
+    format!("{} downloading · {}{pct}", active.len(), fmt_speed(engine.total_speed()))
+}
+
 fn settings_tray(s: &Settings, close: bool) -> bool {
     if close { s.close_to_tray } else { s.minimize_to_tray }
 }
 
 fn open_file(path: &std::path::Path) {
-    #[cfg(windows)]
-    { let _ = std::process::Command::new("explorer").arg(path).spawn(); }
-    #[cfg(not(windows))]
-    { let _ = std::process::Command::new("xdg-open").arg(path).spawn(); }
+    crate::plat::open_file(path);
 }
 
 /// Borderless window: let the user resize from the edges.
@@ -1307,7 +1359,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.add_dir).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(380.0).font(FontId::monospace(12.0)));
                     if pill_button(ui, p, "browse", false).on_hover_text("Pick a folder").clicked() {
-                        if let Some(d) = rfd::FileDialog::new().set_directory(&self.add_dir).pick_folder() { self.add_dir = d.to_string_lossy().to_string(); }
+                        if let Some(d) = crate::plat::FileDialog::new().set_directory(&self.add_dir).pick_folder() { self.add_dir = d.to_string_lossy().to_string(); }
                     }
                     let recent = self.engine.settings.lock().recent_dirs.clone();
                     if !recent.is_empty() {
@@ -1399,7 +1451,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let mut s = d.download_dir.to_string_lossy().to_string();
                         if ui.add(egui::TextEdit::singleline(&mut s).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(300.0).font(FontId::monospace(12.0))).changed() { d.download_dir = s.into(); }
-                        if pill_button(ui, p, "browse", false).clicked() { if let Some(x) = rfd::FileDialog::new().pick_folder() { d.download_dir = x; } }
+                        if pill_button(ui, p, "browse", false).clicked() { if let Some(x) = crate::plat::FileDialog::new().pick_folder() { d.download_dir = x; } }
                     });
                     ui.end_row();
                     lab(ui, "at once"); ui.add(egui::DragValue::new(&mut d.max_active).range(1..=20)); ui.end_row();
@@ -1592,7 +1644,7 @@ impl App {
                             }
                         });
                         if small(ui, p, mono("other font file…", 11.0, p.dim)).on_hover_text("Use any .ttf or .otf font file on your PC").clicked() {
-                            if let Some(f) = rfd::FileDialog::new().add_filter("Font", &["ttf", "otf", "ttc"]).pick_file() { d.font = f.to_string_lossy().to_string(); }
+                            if let Some(f) = crate::plat::FileDialog::new().add_filter("Font", &["ttf", "otf", "ttc"]).pick_file() { d.font = f.to_string_lossy().to_string(); }
                         }
                     });
                     ui.end_row();
@@ -1668,7 +1720,7 @@ impl App {
             ui.horizontal(|ui| {
                 if pill_button(ui, p, "save", true).on_hover_text("Keep these settings").clicked() { save = true; }
                 if small(ui, p, mono("export…", 11.5, p.dim)).on_hover_text("Save all settings to a file, to back them up or move them to another PC. Your VirusTotal key is left out.").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().set_file_name("osmium-settings.json").add_filter("Osmium settings", &["json"]).save_file() {
+                    if let Some(f) = crate::plat::FileDialog::new().set_file_name("osmium-settings.json").add_filter("Osmium settings", &["json"]).save_file() {
                         let mut out = self.draft.clone();
                         out.vt_api_key.clear();
                         let ok = serde_json::to_string_pretty(&out).ok().and_then(|j| std::fs::write(&f, j).ok()).is_some();
@@ -1676,7 +1728,7 @@ impl App {
                     }
                 }
                 if small(ui, p, mono("import…", 11.5, p.dim)).on_hover_text("Load settings from a file you exported. Nothing changes until you press save.").clicked() {
-                    if let Some(f) = rfd::FileDialog::new().add_filter("Osmium settings", &["json"]).pick_file() {
+                    if let Some(f) = crate::plat::FileDialog::new().add_filter("Osmium settings", &["json"]).pick_file() {
                         match std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<crate::engine::Settings>(&b).ok()) {
                             Some(mut imported) => {
                                 if imported.vt_api_key.is_empty() { imported.vt_api_key = self.draft.vt_api_key.clone(); }
@@ -1908,7 +1960,7 @@ impl App {
                         let mut d = s.download_dir.to_string_lossy().to_string();
                         if ui.add(egui::TextEdit::singleline(&mut d).margin(egui::Margin::symmetric(8.0, 5.0)).desired_width(330.0).font(FontId::monospace(12.0))).changed() { s.download_dir = d.into(); }
                         if pill_button(ui, p, "browse", false).clicked() {
-                            if let Some(f) = rfd::FileDialog::new().set_directory(&s.download_dir).pick_folder() { s.download_dir = f; }
+                            if let Some(f) = crate::plat::FileDialog::new().set_directory(&s.download_dir).pick_folder() { s.download_dir = f; }
                         }
                     });
                     ui.add_space(8.0);

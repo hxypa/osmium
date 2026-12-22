@@ -9,35 +9,35 @@ description = "All-in-one download manager: multi-connection HTTP/FTP, file host
 name = "Osmium"
 path = "src/main.rs"
 
+# The Android app: the same Osmium, loaded by the small Java shell in android/.
+[lib]
+name = "osmium"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 aes = "0.8"
 anyhow = "1.0.105"
-arboard = "3.7.0"
 axum = "0.8.9"
 base64 = "0.23.1"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
-eframe = { version = "0.29", features = ["persistence"] }
 fs2 = "0.4.3"
 futures = "0.3.34"
 hex = "0.4.3"
 librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
-notify-rust = "4.19.0"
 parking_lot = "0.13.0"
 percent-encoding = "2.3.2"
 raw-window-handle = "0.6"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream", "cookies", "gzip", "http2", "system-proxy", "multipart", "form", "json"] }
-rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 suppaftp = "13.1.0"
 tokio = { version = "1.54.2", features = ["full"] }
 tokio-util = "0.7.20"
-tray-icon = "0.28.0"
 url = "2.5.9"
-window-vibrancy = "0.8.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [profile.release]
@@ -53,3 +53,18 @@ winresource = "0.1.34"
 wry = { version = "0.58", default-features = false }
 winit = "0.30"
 windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Console", "Win32_Graphics", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Shell"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+arboard = "3.7.0"
+eframe = { version = "0.29", features = ["persistence"] }
+notify-rust = "4.19.0"
+rfd = "0.18.0"
+tray-icon = "0.28.0"
+window-vibrancy = "0.8.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.29", default-features = false, features = ["glow", "persistence", "default_fonts", "android-native-activity"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
+winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
+jni = "0.21"
+ndk-context = "0.1"

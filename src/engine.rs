@@ -313,7 +313,7 @@ pub enum Theme {
 
 impl Default for Settings {
     fn default() -> Self {
-        let base = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
+        let base = crate::plat::downloads_dir().or_else(dirs::download_dir).or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("."));
         Settings {
             download_dir: base.join("Osmium"),
             max_active: 4,
@@ -387,6 +387,7 @@ pub fn data_dir() -> PathBuf {
                 return exe_dir.join("data");
             }
         }
+        if let Some(d) = crate::plat::data_dir() { return d; }
         dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Osmium")
     }).clone();
     let _ = std::fs::create_dir_all(&d);

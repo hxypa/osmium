@@ -102,8 +102,21 @@ pub async fn extract_dir(engine: &Arc<Engine>, dir: &Path) -> Result<Vec<PathBuf
 
 async fn extract_one(engine: &Arc<Engine>, key: &Path, archive: &Path, out: &Path, label: String) -> Result<()> {
     let archive = archive.to_path_buf();
-    let Some(sz) = find_7z(engine) else { bail!("7-Zip not found — install it from 7-zip.org or put 7z.exe next to Osmium.exe") };
     let set = |s: String| { engine.extracting.lock().insert(key.to_path_buf(), format!("{s}{label}")); engine.request_repaint(); };
+    let is_zip = archive.extension().map(|e| e.eq_ignore_ascii_case("zip")).unwrap_or(false);
+    let Some(sz) = find_7z(engine) else {
+        // No 7-Zip (phones, or a PC without it): plain .zip files are unpacked by Osmium itself.
+        if is_zip {
+            set("extracting 0%".into());
+            let (e2, k2, l2) = (engine.clone(), key.to_path_buf(), label.clone());
+            let progress = move |pct: u32| { e2.extracting.lock().insert(k2.clone(), format!("extracting {pct}%{l2}")); e2.request_repaint(); };
+            let (a, o) = (archive.clone(), out.to_path_buf());
+            let r = tokio::task::spawn_blocking(move || unzip(&a, &o, progress)).await.context("unzip stopped")?;
+            engine.extracting.lock().remove(key);
+            return r;
+        }
+        bail!("7-Zip not found — install it from 7-zip.org or put 7z.exe next to Osmium.exe (plain .zip files work without it)")
+    };
     set("extracting 0%".into());
     let mut cmd = tokio::process::Command::new(&sz);
     cmd.args(["x", "-y", "-bsp1", "-bso0", "-bse2", "-aoa"]).arg(format!("-o{}", out.display())).arg(&archive)
@@ -131,4 +144,56 @@ async fn extract_one(engine: &Arc<Engine>, key: &Path, archive: &Path, out: &Pat
         bail!("{line}{hint}");
     }
     Ok(())
+}
+
+/// Built-in .zip unpacking (no 7-Zip needed). Entries that would land outside `out` are skipped.
+pub fn unzip(archive: &Path, out: &Path, progress: impl Fn(u32)) -> Result<()> {
+    let f = std::fs::File::open(archive)?;
+    let mut z = zip::ZipArchive::new(std::io::BufReader::new(f)).context("not a readable zip")?;
+    let n = z.len().max(1);
+    std::fs::create_dir_all(out)?;
+    for i in 0..z.len() {
+        let mut entry = z.by_index(i).context("damaged zip")?;
+        if entry.encrypted() { bail!("archive is password protected"); }
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let dest = out.join(&rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&dest)?;
+        } else {
+            if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent)?; }
+            let mut w = std::fs::File::create(&dest)?;
+            std::io::copy(&mut entry, &mut w).with_context(|| format!("couldn't unpack {}", rel.display()))?;
+        }
+        if i % 16 == 0 { progress(((i * 100) / n) as u32); }
+    }
+    progress(100);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unzip_works_and_stays_inside() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("osm-unzip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let zp = dir.join("t.zip");
+        {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&zp).unwrap());
+            let o: zip::write::SimpleFileOptions = Default::default();
+            w.start_file("a/b.txt", o).unwrap();
+            w.write_all(b"hello").unwrap();
+            w.start_file("../evil.txt", o).unwrap();
+            w.write_all(b"no").unwrap();
+            w.finish().unwrap();
+        }
+        let out = dir.join("out");
+        unzip(&zp, &out, |_| {}).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("a/b.txt")).unwrap(), "hello");
+        assert!(!dir.join("evil.txt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

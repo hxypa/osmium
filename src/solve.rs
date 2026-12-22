@@ -44,15 +44,17 @@ pub fn same_site(a: &str, b: &str) -> bool {
 
 /// The person's normal browser.
 pub fn open_browser(url: &str) {
-    #[cfg(windows)]
-    { let _ = std::process::Command::new("explorer").arg(url).spawn(); }
-    #[cfg(not(windows))]
-    { let _ = std::process::Command::new("xdg-open").arg(url).spawn(); }
+    crate::plat::open_url(url);
 }
 
 /// Start the solver window for these downloads (its own process, so the main window stays smooth).
 pub fn launch(tasks: &[Task]) {
     if tasks.is_empty() { return; }
+    // Phones have no separate solver window: the page opens in the browser instead.
+    if crate::plat::ANDROID {
+        for t in tasks { open_browser(&t.url); }
+        return;
+    }
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe).arg("--solve").args(to_args(tasks)).spawn();
     }

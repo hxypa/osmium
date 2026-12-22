@@ -129,7 +129,9 @@ pub fn reveal(path: &Path) {
     {
         let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(target_os = "android")]
+    if path.is_file() { crate::plat::open_file(path); }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
         let target = if path.is_file() { path.parent().unwrap_or(path) } else { path };
         let _ = std::process::Command::new("xdg-open").arg(target).spawn();

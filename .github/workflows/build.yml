@@ -18,7 +18,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --bin Osmium
 
       - name: Gather files
         shell: pwsh
@@ -59,7 +59,7 @@ jobs:
           sudo apt-get install -y libgtk-3-dev libxdo-dev libayatana-appindicator3-dev libssl-dev libxkbcommon-dev libdbus-1-dev pkg-config file
 
       - name: Build
-        run: cargo build --release
+        run: cargo build --release --bin Osmium
 
       - name: AppImage
         env:
@@ -92,8 +92,48 @@ jobs:
           name: linux
           path: dist/Osmium-linux-x86_64.AppImage
 
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android SDK parts
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          cargo install cargo-ndk --locked
+
+      - name: Signing key
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/osmium.jks"
+            echo "OSMIUM_KEYSTORE=$RUNNER_TEMP/osmium.jks" >> "$GITHUB_ENV"
+            echo "OSMIUM_KEYSTORE_PASS=$KS_PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build APK
+        run: android/build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/Osmium-android.apk
+
   release:
-    needs: [windows, linux]
+    needs: [windows, linux, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,7 +146,10 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE != '' }}
         run: |
+          # Phone updates only install over a copy signed with the same key, so only publish properly signed APKs.
+          if [ "$HAS_KEY" != "true" ]; then rm -f out/Osmium-android.apk; fi
           ver=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
           tag="v$ver"
           if gh release view "$tag" >/dev/null 2>&1; then echo "release $tag exists"; exit 0; fi
@@ -114,6 +157,7 @@ jobs:
           {
             echo "**Windows:** download **Osmium-Setup-x64.exe** and run it. (No installer wanted? Use the portable zip.)"
             echo "**Linux:** download **Osmium-linux-x86_64.AppImage**, make it executable, and run it."
+            if [ -f out/Osmium-android.apk ]; then echo "**Android:** download **Osmium-android.apk** on your phone and open it."; fi
             echo
             echo "Osmium updates itself after that."
             echo

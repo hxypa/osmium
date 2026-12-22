@@ -4411,6 +4411,7 @@ name = "osmium"
 version = "0.6.3"
 dependencies = [
  "aes",
+ "android-activity",
  "anyhow",
  "arboard",
  "axum",
@@ -4421,7 +4422,9 @@ dependencies = [
  "fs2",
  "futures",
  "hex",
+ "jni 0.21.1",
  "librqbit",
+ "ndk-context",
  "notify-rust",
  "parking_lot 0.13.0",
  "percent-encoding",

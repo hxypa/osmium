@@ -3,7 +3,9 @@
 use crate::engine::Engine;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+#[cfg(not(target_os = "android"))]
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+#[cfg(not(target_os = "android"))]
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 static HWND: AtomicIsize = AtomicIsize::new(0);
@@ -43,16 +45,26 @@ pub fn show() {
     }
 }
 
+#[cfg(target_os = "android")]
+pub struct Tray;
+#[cfg(target_os = "android")]
+impl Tray { pub fn set_tooltip(&self, _: &str) {} }
+#[cfg(target_os = "android")]
+pub fn create(_: Arc<Engine>, _: eframe::egui::Context) -> Option<Tray> { None }
+
+#[cfg(not(target_os = "android"))]
 pub struct Tray {
     icon: TrayIcon,
 }
 
+#[cfg(not(target_os = "android"))]
 impl Tray {
     pub fn set_tooltip(&self, s: &str) {
         let _ = self.icon.set_tooltip(Some(s));
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn icon_rgba() -> Option<tray_icon::Icon> {
     // Decode the bundled PNG through egui's loader-free path: eframe re-exports image decoding.
     let d = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).ok()?;
@@ -61,6 +73,7 @@ fn icon_rgba() -> Option<tray_icon::Icon> {
 
 /// Creates the tray icon. Handlers run on the tray thread, so they act directly
 /// (Win32 show/hide, engine calls) instead of waiting for the hidden window to repaint.
+#[cfg(not(target_os = "android"))]
 pub fn create(engine: Arc<Engine>, ctx: eframe::egui::Context) -> Option<Tray> {
     if !cfg!(windows) { return None; }
     let open = MenuItem::new("Open Osmium", true, None);
@@ -118,7 +131,7 @@ pub fn set_autostart(on: bool) {
         }
         let _ = c.creation_flags(0x0800_0000).status();
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
     {
         let dir = dirs::config_dir().unwrap_or_default().join("autostart");
         let file = dir.join("osmium.desktop");
@@ -129,17 +142,14 @@ pub fn set_autostart(on: bool) {
             let _ = std::fs::remove_file(file);
         }
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     let _ = (on, exe);
 }
 
 /// Desktop notification (finished downloads, safety warnings).
 pub fn notify(engine: &Engine, title: &str, body: &str) {
     if !engine.settings.lock().notifications { return; }
-    let (t, b) = (title.to_string(), body.to_string());
-    std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new().appname("Osmium").summary(&t).body(&b).show();
-    });
+    crate::plat::notify(title, body);
 }
 
 /// Rounded window corners. Windows 11 rounds the real window (smooth, and the frosted blur follows it);

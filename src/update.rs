@@ -34,11 +34,14 @@ pub enum Install {
     WindowsPortable,
     /// Linux AppImage: replace the AppImage file.
     AppImage,
+    /// Android: download the new APK and hand it to the system installer (the phone asks to confirm).
+    Android,
     /// Anything else (e.g. built from source): updates are shown, not installed.
     Other,
 }
 
 pub fn install_kind() -> Install {
+    if crate::plat::ANDROID { return Install::Android; }
     if cfg!(windows) {
         let setup = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("unins000.exe").exists())).unwrap_or(false);
         return if setup { Install::WindowsSetup } else { Install::WindowsPortable };
@@ -53,6 +56,7 @@ fn wanted_asset(kind: Install) -> Option<&'static str> {
         Install::WindowsSetup => "Osmium-Setup-x64.exe",
         Install::WindowsPortable => "Osmium-windows-x64-portable.zip",
         Install::AppImage => "Osmium-linux-x86_64.AppImage",
+        Install::Android => "Osmium-android.apk",
         Install::Other => return None,
     })
 }
@@ -71,6 +75,9 @@ pub async fn check(engine: &Arc<Engine>) -> Result<Option<Available>> {
     }).unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
     Ok(Some(Available { tag, url, notes: v["body"].as_str().unwrap_or("").chars().take(600).collect() }))
 }
+
+/// Android: the update was handed to the system installer, which is now waiting for the person.
+pub static HANDED_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Can this copy install updates by itself?
 pub fn can_install() -> bool { install_kind() != Install::Other }
@@ -110,6 +117,14 @@ pub async fn install(engine: &Arc<Engine>, a: &Available) -> Result<()> {
             let _ = std::process::Command::new(&target).arg("--after-update").spawn();
             std::process::exit(0);
         }
+        Install::Android => {
+            let apk = crate::engine::data_dir().join("Osmium-update.apk");
+            std::fs::write(&apk, &bytes).context("couldn't save the update")?;
+            crate::plat::install_apk(&apk);
+            HANDED_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+            engine.request_repaint();
+            Ok(())
+        }
         Install::Other => unreachable!(),
     }
 }
@@ -148,6 +163,7 @@ fn swap_exe(new_exe: &[u8]) -> Result<()> {
 pub fn cleanup_old() {
     if let Ok(me) = std::env::current_exe() { let _ = std::fs::remove_file(me.with_extension("old")); }
     let _ = std::fs::remove_file(std::env::temp_dir().join("Osmium-Setup-update.exe"));
+    let _ = std::fs::remove_file(crate::engine::data_dir().join("Osmium-update.apk"));
 }
 
 /// Checks now and then; installs by itself when nothing is downloading (if allowed in settings).
@@ -157,7 +173,8 @@ pub async fn auto_loop(engine: Arc<Engine>) {
         if let Ok(Some(a)) = check(&engine).await {
             *engine.update_available.lock() = Some(a.clone());
             engine.request_repaint();
-            let auto = engine.settings.lock().auto_install_updates;
+            // Phones always ask before installing, so there the banner waits for a tap instead.
+            let auto = engine.settings.lock().auto_install_updates && !crate::plat::ANDROID;
             if auto && can_install() {
                 // Wait for a quiet moment: never interrupt running downloads.
                 loop {
