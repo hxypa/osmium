@@ -209,6 +209,13 @@ impl App {
         if bottom > 0.0 { egui::TopBottomPanel::bottom("inset_bottom").exact_height(bottom).frame(egui::Frame::none()).show_separator_line(false).show(ctx, |_| {}); }
         if crate::plat::take_back() && !self.close_top() { crate::plat::to_background(); }
         if let Some(t) = crate::plat::take_shared() {
+            log::info!("shared with osmium: {} characters", t.len());
+            // Someone who shares a link wants it now: skip the welcome if it's still up.
+            if !self.engine.settings.lock().setup_done {
+                let mut st = self.engine.settings.lock().clone();
+                st.setup_done = true;
+                self.engine.apply_settings(st);
+            }
             if extract_links(&t).is_empty() { self.toast("nothing to download in what was shared", false); } else { self.open_add(t); }
         }
         let wants = ctx.wants_keyboard_input();
@@ -1506,6 +1513,7 @@ impl App {
                         st.recent_dirs.truncate(6);
                         self.engine.apply_settings(st);
                     }
+                    log::info!("added {n} downloads ({} skipped)", rejected.len());
                     let msg = if rejected.is_empty() { format!("added {n}") } else { format!("added {n}, skipped {}", rejected.len()) };
                     self.toast(msg, true);
                     self.add_text.clear();

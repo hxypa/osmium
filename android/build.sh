@@ -19,7 +19,20 @@ echo "== rust ($VERSION)"
 # Phones use arm64 (and older ones armv7); set ABIS=x86_64 for an emulator test build.
 TARGETS=""
 for a in ${ABIS:-arm64-v8a armeabi-v7a}; do TARGETS="$TARGETS -t $a"; done
-cargo ndk $TARGETS -P 26 -o "$OUT/pkg/lib" build --release --lib
+# winit marks the Back key as handled, so Android never passes it on. Build against a copy that
+# leaves Back to Android: the Java side then sees it and tells Osmium (close a window, or go to the background).
+cargo fetch -q
+WINIT_SRC="$(cargo metadata --format-version 1 | python3 -c 'import json,sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"]=="winit").rsplit("/",1)[0])')"
+rm -rf target/patched && mkdir -p target/patched && cp -r "$WINIT_SRC" target/patched/winit
+python3 - target/patched/winit/src/platform_impl/android/mod.rs <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+old = "            InputEvent::KeyEvent(key) => {\n                match key.key_code() {\n"
+assert old in s, "winit key handling changed"
+s = s.replace(old, old + "                    Keycode::Back => input_status = InputStatus::Unhandled,\n", 1)
+open(p, "w").write(s)
+PY
+cargo ndk $TARGETS -P 26 -o "$OUT/pkg/lib" build --release --lib --config 'patch.crates-io.winit.path="target/patched/winit"' 
 
 echo "== resources"
 sed -e "s/@VERSION_CODE@/$CODE/" -e "s/@VERSION_NAME@/$VERSION/" android/AndroidManifest.xml > "$OUT/AndroidManifest.xml"
