@@ -13,7 +13,7 @@ shot 1-welcome
 adb shell input keyevent KEYCODE_BACK      # skips the welcome
 sleep 3
 shot 2-main
-adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "check this https://cachefly.cachefly.net/10mb.test" -n $PKG/.OsmiumActivity
+adb shell "am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'check this https://cachefly.cachefly.net/10mb.test' -n $PKG/.OsmiumActivity"
 sleep 6
 shot 3-shared
 adb shell input keyevent KEYCODE_ENTER     # download
