@@ -68,3 +68,5 @@ android-activity = { version = "0.6", features = ["native-activity"] }
 winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
 jni = "0.21"
 ndk-context = "0.1"
+android_logger = "0.14"
+log = "0.4"

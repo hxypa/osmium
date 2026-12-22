@@ -16,7 +16,10 @@ CODE=$((MA * 10000 + MI * 100 + PA))
 rm -rf "$OUT" && mkdir -p "$OUT"/{classes,gen,dex,res,pkg}
 
 echo "== rust ($VERSION)"
-cargo ndk -t arm64-v8a -t armeabi-v7a -P 26 -o "$OUT/pkg/lib" build --release --lib
+# Phones use arm64 (and older ones armv7); set ABIS=x86_64 for an emulator test build.
+TARGETS=""
+for a in ${ABIS:-arm64-v8a armeabi-v7a}; do TARGETS="$TARGETS -t $a"; done
+cargo ndk $TARGETS -P 26 -o "$OUT/pkg/lib" build --release --lib
 
 echo "== resources"
 sed -e "s/@VERSION_CODE@/$CODE/" -e "s/@VERSION_NAME@/$VERSION/" android/AndroidManifest.xml > "$OUT/AndroidManifest.xml"
