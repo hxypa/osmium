@@ -1416,11 +1416,16 @@ impl App {
             let links = extract_links(&self.add_text);
             let kinds: Vec<Option<Kind>> = links.iter().map(|l| classify(l, self.add_force_media)).collect();
             let c = |k: Kind| kinds.iter().filter(|x| **x == Some(k)).count();
-            ui.horizontal(|ui| {
+            // How many links, by kind. On phones the paste/clear buttons get their own line.
+            let counts = |ui: &mut egui::Ui| {
                 ui.label(mono(format!("{} link{} found", links.len(), if links.len() == 1 { "" } else { "s" }), 12.0, p.text));
                 for k in [Kind::Http, Kind::Torrent, Kind::Media, Kind::Ftp] {
                     if c(k) > 0 { kind_tag(ui, p, k); ui.label(mono(c(k).to_string(), 11.5, p.dim)); }
                 }
+            };
+            if theme::narrow() { ui.horizontal_wrapped(counts); }
+            ui.horizontal(|ui| {
+                if !theme::narrow() { counts(ui); }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if pill_button(ui, p, "clear", false).clicked() { self.add_text.clear(); }
                     if pill_button(ui, p, "paste", false).clicked() {
