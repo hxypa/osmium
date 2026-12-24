@@ -74,9 +74,15 @@ pub fn is_single_archive(p: &Path) -> bool {
 pub async fn extract_single(engine: &Arc<Engine>, archive: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
     let dir = archive.parent().context("no folder")?.to_path_buf();
     let stem = archive.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "extracted".into());
-    let out = dir.join(stem);
+    let out = free_folder(&dir, &stem);
     extract_one(engine, archive, archive, &out, String::new()).await?;
     Ok((out, vec![archive.to_path_buf()]))
+}
+
+/// `dir/name`, or `name (2)` and so on when that already holds something: unpacking replaces files.
+fn free_folder(dir: &Path, name: &str) -> PathBuf {
+    let empty = |p: &Path| !p.exists() || std::fs::read_dir(p).is_ok_and(|mut r| r.next().is_none());
+    (2..).map(|n| dir.join(format!("{name} ({n})"))).find(|p| empty(p)).filter(|_| !empty(&dir.join(name))).unwrap_or_else(|| dir.join(name))
 }
 
 /// Unpack every archive in a folder. Returns the archive files that were used.
@@ -173,6 +179,16 @@ pub fn unzip(archive: &Path, out: &Path, progress: impl Fn(u32)) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpacking_leaves_a_folder_in_use_alone() {
+        let d = std::env::temp_dir().join(format!("osm-free-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("photos")).unwrap();
+        assert_eq!(free_folder(&d, "photos"), d.join("photos"));
+        std::fs::write(d.join("photos/mine.txt"), "x").unwrap();
+        assert_eq!(free_folder(&d, "photos"), d.join("photos (2)"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn unzip_works_and_stays_inside() {

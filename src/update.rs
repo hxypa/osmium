@@ -9,6 +9,8 @@ use std::sync::Arc;
 pub struct Available {
     pub tag: String,
     pub url: String,
+    /// What the file must add up to, when GitHub says.
+    pub sha256: Option<String>,
     pub notes: String,
 }
 
@@ -70,10 +72,10 @@ pub async fn check(engine: &Arc<Engine>) -> Result<Option<Available>> {
     let tag = v["tag_name"].as_str().context("no release found")?.to_string();
     if !newer(&tag, env!("CARGO_PKG_VERSION")) { return Ok(None); }
     let kind = install_kind();
-    let url = wanted_asset(kind).and_then(|want| {
-        v["assets"].as_array()?.iter().find(|x| x["name"].as_str() == Some(want))?["browser_download_url"].as_str().map(String::from)
-    }).unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
-    Ok(Some(Available { tag, url, notes: v["body"].as_str().unwrap_or("").chars().take(600).collect() }))
+    let asset = wanted_asset(kind).and_then(|want| v["assets"].as_array()?.iter().find(|x| x["name"].as_str() == Some(want)));
+    let sha256 = asset.and_then(|x| x["digest"].as_str()?.strip_prefix("sha256:")).map(String::from);
+    let url = asset.and_then(|x| x["browser_download_url"].as_str()).map(String::from).unwrap_or_else(|| format!("https://github.com/{repo}/releases/latest"));
+    Ok(Some(Available { tag, url, sha256, notes: v["body"].as_str().unwrap_or("").chars().take(600).collect() }))
 }
 
 /// Android: the update was handed to the system installer, which is now waiting for the person.
@@ -83,11 +85,17 @@ pub static HANDED_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 pub fn can_install() -> bool { install_kind() != Install::Other }
 
 /// Downloads the new version, puts it in place and restarts.
-pub async fn install(engine: &Arc<Engine>, a: &Available) -> Result<()> {
+pub async fn install(engine: &Arc<Engine>, a: &Available, by_itself: bool) -> Result<()> {
     let kind = install_kind();
     if kind == Install::Other { bail!("this copy can't update itself: download the new version from the releases page"); }
     let bytes = engine.client.get(&a.url).send().await?.error_for_status()?.bytes().await?;
     if bytes.len() < 1_000_000 { bail!("update looks incomplete"); }
+    if let Some(want) = &a.sha256 {
+        use sha2::Digest;
+        if !hex::encode(sha2::Sha256::digest(&bytes)).eq_ignore_ascii_case(want) { bail!("the update arrived damaged"); }
+    }
+    // Something may have started while it was arriving.
+    while by_itself && engine.busy() { tokio::time::sleep(std::time::Duration::from_secs(30)).await; }
     engine.save();
     match kind {
         Install::WindowsSetup => {
@@ -183,7 +191,7 @@ pub async fn auto_loop(engine: Arc<Engine>) {
                 }
                 crate::tray::notify(&engine, "Updating Osmium", &format!("Installing {} — Osmium restarts in a moment.", a.tag));
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                if let Err(e) = install(&engine, &a).await {
+                if let Err(e) = install(&engine, &a, true).await {
                     *engine.update_error.lock() = Some(format!("{e:#}"));
                     engine.request_repaint();
                 }

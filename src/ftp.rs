@@ -40,6 +40,7 @@ pub async fn run(ctl: &JobCtl) -> Result<()> {
         let total = ftp.size(&remote).ok().map(|s| s as u64);
         let mut start = std::fs::metadata(&part2).map(|m| m.len()).unwrap_or(0);
         if total.is_some_and(|t| start > t) { start = 0; }
+        if start > 0 && total == Some(start) { return Ok(()); }
         if start > 0 && ftp.resume_transfer(start as usize).is_err() { start = 0; }
         let mut file = if start > 0 {
             std::fs::OpenOptions::new().append(true).open(&part2)?
@@ -63,6 +64,7 @@ pub async fn run(ctl: &JobCtl) -> Result<()> {
             }
         }
         let _ = tx.send((got, total));
+        if total.is_some_and(|t| got < t) { bail!("connection dropped"); }
         stream.finish()?;
         let _ = ftp.quit();
         Ok(())

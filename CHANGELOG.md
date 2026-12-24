@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0: safer downloads
+
+**Fixed**
+- **A download could finish with blank gaps in it.** It happened when one that had started with several connections went on with a single one, for example after switching to a mirror that allows only one. Osmium now fills in what is missing.
+- **Power cuts and crashes** no longer leave damaged files. Resuming only counts what is really on the disk. Settings and the download list keep a good copy, so a cut can't reset them.
+- **"When done" waits for the work to be done.** Pausing by hand no longer shuts the PC down, and downloads that are about to try again count as unfinished.
+- Pausing a download that is waiting to try again now really pauses it.
+- FTP downloads that drop halfway go on instead of counting as finished.
+- Unpacking never writes into a folder that already has files in it. It makes "name (2)" instead.
+- Updates are checked against GitHub's fingerprint before they install, and wait for downloads that started in the meantime.
+
+**Tidier**
+- Finished downloads take one line.
+- The bar at the bottom shows only what is going on, and each status appears once.
+
 ## 0.6.3
 
 - Fixed: Osmium could freeze when adding links with “skip links downloaded before” ticked.

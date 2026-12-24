@@ -108,6 +108,9 @@ pub struct Job {
     pub limit_kbps: u64,
     #[serde(default)]
     pub retries: u32,
+    /// Failed for now; it starts again by itself in a moment.
+    #[serde(skip)]
+    pub retry_soon: bool,
     /// Extra request headers a host needs (e.g. a session cookie).
     #[serde(default)]
     pub headers: Vec<(String, String)>,
@@ -144,6 +147,11 @@ impl Job {
             Kind::Torrent => "torrent".into(),
             _ => url::Url::parse(&self.source).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_else(|| "local".into()),
         }
+    }
+
+    /// Still has something to do: running, waiting its turn, or about to try again.
+    pub fn working(&self) -> bool {
+        self.retry_soon || matches!(self.status, Status::Queued | Status::Resolving | Status::Downloading)
     }
 
     pub fn progress(&self) -> f32 {
@@ -382,6 +390,8 @@ impl Default for Settings {
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     let d = DIR.get_or_init(|| {
+        // Tests never touch the real list or settings.
+        if cfg!(test) { return std::env::temp_dir().join(format!("osmium-tests-{}", std::process::id())); }
         if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
             if exe_dir.join("portable.txt").exists() || exe_dir.join("osmium.portable").exists() {
                 return exe_dir.join("data");
@@ -545,6 +555,7 @@ impl JobCtl {
     }
     pub fn set_status(&self, s: Status) {
         if self.token.is_cancelled() { return; }
+        if s == Status::Seeding { self.engine.ended.store(true, Ordering::Relaxed); }
         self.update(|j| j.status = s);
     }
     pub fn set_detail(&self, d: impl Into<String>) {
@@ -620,6 +631,10 @@ pub struct Engine {
     pub client: reqwest::Client,
     pub limiter: RateLimiter,
     dirty: AtomicBool,
+    /// Something ran to its end since "when done" last looked. Pausing by hand doesn't count.
+    ended: AtomicBool,
+    /// What each file on disk holds, so only changes are written. Also keeps saves apart.
+    saved: Mutex<HashMap<&'static str, Vec<u8>>>,
     pub repaint: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     pub bridge_status: Mutex<String>,
     pub torrent: crate::torrent::TorrentState,
@@ -649,20 +664,14 @@ pub struct Engine {
 impl Engine {
     pub fn new(rt: tokio::runtime::Handle) -> Arc<Self> {
         let dd = data_dir();
-        let mut settings: Settings = std::fs::read(dd.join("settings.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut settings: Settings = util::read_saved(&dd.join("settings.json")).unwrap_or_default();
         // Settings saved by older versions left these blank, which turned updates off for good.
         let defaults = Settings::default();
         if settings.update_repo.trim().is_empty() { settings.update_repo = defaults.update_repo; }
         if settings.rules_url.trim().is_empty() { settings.rules_url = defaults.rules_url; }
         if settings.look_version < 2 { settings.text_case = "title".into(); settings.look_version = 2; }
         if settings.delete_archives_after_extract { settings.archive_cleanup = "delete".into(); settings.delete_archives_after_extract = false; }
-        let mut jobs: Vec<Job> = std::fs::read(dd.join("jobs.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut jobs: Vec<Job> = util::read_saved(&dd.join("jobs.json")).unwrap_or_default();
         for j in jobs.iter_mut() {
             match j.status {
                 Status::Resolving | Status::Downloading => j.status = Status::Queued,
@@ -692,6 +701,8 @@ impl Engine {
             client,
             limiter: RateLimiter::new(limit),
             dirty: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            saved: Mutex::new(HashMap::new()),
             repaint: Mutex::new(None),
             bridge_status: Mutex::new("starting…".into()),
             torrent: Default::default(),
@@ -741,14 +752,13 @@ impl Engine {
         let me = self.clone();
         self.rt.spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(250));
-            let mut was_busy = false;
+            let mut quiet = 0u32;
             loop {
                 tick.tick().await;
                 me.limiter.bytes_per_sec.store(me.effective_limit_kbps() * 1024, Ordering::Relaxed);
-                let busy = me.jobs.lock().iter().any(|j| matches!(j.status, Status::Queued | Status::Resolving | Status::Downloading))
-                    || !me.extracting.lock().is_empty() || !me.scanning_paths.lock().is_empty();
-                if was_busy && !busy { me.run_when_done(); }
-                was_busy = busy;
+                quiet = if me.busy() || !me.scanning_paths.lock().is_empty() { 0 } else { quiet + 1 };
+                // Two quiet seconds: unpacking and checking start a moment after a download ends.
+                if quiet >= 8 && me.ended.swap(false, Ordering::Relaxed) { me.run_when_done(); }
                 let sp = me.total_speed();
                 me.session_bytes.fetch_add((sp / 4.0) as u64, Ordering::Relaxed);
                 let mut h = me.speed_hist.lock();
@@ -789,20 +799,19 @@ impl Engine {
 
     pub fn save(&self) {
         let dd = data_dir();
-        let jobs = self.jobs.lock().clone();
-        if let Ok(b) = serde_json::to_vec_pretty(&jobs) {
-            let tmp = dd.join("jobs.json.tmp");
-            if std::fs::write(&tmp, b).is_ok() {
-                let _ = std::fs::rename(tmp, dd.join("jobs.json"));
+        let mut saved = self.saved.lock();
+        let mut put = |name: &'static str, b: serde_json::Result<Vec<u8>>| {
+            let Ok(b) = b else { return };
+            if saved.get(name) != Some(&b) && util::replace_file(&dd.join(name), &b).is_ok() {
+                saved.insert(name, b);
             }
-        }
-        if let Ok(b) = serde_json::to_vec(&*self.pkg_scans.lock()) {
-            let _ = std::fs::write(dd.join("scans.json"), b);
-        }
-        let s = self.settings.lock().clone();
-        if let Ok(b) = serde_json::to_vec_pretty(&s) {
-            let _ = std::fs::write(dd.join("settings.json"), b);
-        }
+        };
+        let jobs = self.jobs.lock().clone();
+        put("jobs.json", serde_json::to_vec_pretty(&jobs));
+        let scans = serde_json::to_vec(&*self.pkg_scans.lock());
+        put("scans.json", scans);
+        let settings = self.settings.lock().clone();
+        put("settings.json", serde_json::to_vec_pretty(&settings));
     }
 
     /// The global cap right now: turtle mode (manual or scheduled) wins over the normal limit.
@@ -865,7 +874,7 @@ impl Engine {
         if let Ok(f) = v.json::<File>().await {
             let ads: Vec<Ad> = f.ads.into_iter()
                 .filter(|a| !a.title.trim().is_empty() && (a.url.is_empty() || a.url.starts_with("https://")))
-                .map(|mut a| { a.title.truncate(60); a.text.truncate(160); a.label.truncate(20); a.button.truncate(20); a })
+                .map(|mut a| { a.title = util::clip(&a.title, 60); a.text = util::clip(&a.text, 160); a.label = util::clip(&a.label, 20); a.button = util::clip(&a.button, 20); a })
                 .take(10).collect();
             *self.ads.lock() = ads;
             self.request_repaint();
@@ -1094,6 +1103,7 @@ impl Engine {
                     scanning: false,
                     limit_kbps: 0,
                     retries: 0,
+                    retry_soon: false,
                     headers: req.user_agent.iter().filter(|_| req.cookies.is_some()).map(|u| ("User-Agent".to_string(), u.clone())).collect(),
                     torrent_files: None,
                     direct: None,
@@ -1177,6 +1187,7 @@ impl Engine {
                             j.segs.clear();
                         });
                         if let Some(j) = me.get(id) {
+                            me.ended.store(true, Ordering::Relaxed);
                             let pkg_done = j.package.as_ref().is_some_and(|p| me.jobs.lock().iter().filter(|x| x.package.as_ref() == Some(p)).all(|x| x.status == Status::Done));
                             if j.package.is_none() { crate::tray::notify(&me, "Download finished", &j.name); }
                             else if pkg_done { crate::tray::notify(&me, "Package finished", j.package.as_deref().unwrap_or("")); }
@@ -1221,13 +1232,14 @@ impl Engine {
                         });
                         if !permanent && tries < max {
                             let wait = 10 * (tries as u64 + 1);
-                            me.update(id, |j| { j.retries += 1; j.detail = format!("auto-retry {}/{} in {wait}s", tries + 1, max); });
+                            me.update(id, |j| { j.retries += 1; j.retry_soon = true; j.detail = format!("auto-retry {}/{} in {wait}s", tries + 1, max); });
                             let me2 = me.clone();
                             me.rt.spawn(async move {
                                 tokio::time::sleep(Duration::from_secs(wait)).await;
-                                if me2.get(id).is_some_and(|j| matches!(j.status, Status::Failed(_))) { me2.resume(id); }
+                                if me2.get(id).is_some_and(|j| j.retry_soon) { me2.resume(id); }
                             });
                         } else {
+                            me.ended.store(true, Ordering::Relaxed);
                             crate::tray::notify(&me, "Download failed", &me.get(id).map(|j| format!("{} — {msg}", j.name)).unwrap_or(msg));
                         }
                     }
@@ -1248,7 +1260,10 @@ impl Engine {
 
     pub fn pause(&self, id: u64) {
         self.update(id, |j| {
-            if matches!(j.status, Status::Queued | Status::Resolving | Status::Downloading | Status::Seeding) {
+            if j.working() { self.ended.store(false, Ordering::Relaxed); }
+            if j.working() || j.status == Status::Seeding {
+                j.retry_soon = false;
+                j.detail.clear();
                 j.status = Status::Paused;
                 j.speed = 0.0;
             }
@@ -1266,6 +1281,7 @@ impl Engine {
             j.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("user-agent"));
             if !user_agent.is_empty() { j.headers.push(("User-Agent".into(), user_agent)); }
             j.retries = 0;
+            j.retry_soon = false;
             j.status = Status::Queued;
         });
         self.save();
@@ -1289,6 +1305,7 @@ impl Engine {
     pub fn resume(&self, id: u64) {
         self.update(id, |j| {
             if matches!(j.status, Status::Paused | Status::Failed(_)) {
+                j.retry_soon = false;
                 j.status = Status::Queued;
             }
         });
@@ -1305,6 +1322,7 @@ impl Engine {
         }
         self.update(id, |j| {
             j.status = Status::Queued;
+            j.retry_soon = false;
             j.downloaded = 0;
             j.file_path = None;
         });
@@ -1375,7 +1393,7 @@ impl Engine {
 
     /// Anything downloading, waiting or unpacking right now?
     pub fn busy(&self) -> bool {
-        self.jobs.lock().iter().any(|j| matches!(j.status, Status::Queued | Status::Resolving | Status::Downloading))
+        self.jobs.lock().iter().any(Job::working)
             || !self.extracting.lock().is_empty()
     }
 
@@ -1572,6 +1590,139 @@ pub fn short_err(e: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn body(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i * 31 % 251) as u8 + 1).collect()
+    }
+
+    /// A small web server with one file. `cut` ends the first answers early.
+    async fn serve(data: Vec<u8>, ranges: bool, cut: usize) -> String {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap();
+        let (data, cuts) = (Arc::new(data), Arc::new(AtomicU64::new(cut as u64)));
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let (data, cuts) = (data.clone(), cuts.clone());
+                tokio::spawn(async move {
+                    let (mut req, mut b) = (Vec::new(), [0u8; 2048]);
+                    while !req.ends_with(b"\r\n\r\n") {
+                        match c.read(&mut b).await { Ok(n) if n > 0 => req.extend_from_slice(&b[..n]), _ => return }
+                    }
+                    let req = String::from_utf8_lossy(&req).to_lowercase();
+                    let range = req.lines().find_map(|l| l.strip_prefix("range: bytes=")).filter(|_| ranges).and_then(|r| {
+                        let (a, z) = r.trim().split_once('-')?;
+                        Some((a.parse::<usize>().ok()?, z.parse().unwrap_or(data.len() - 1).min(data.len() - 1)))
+                    });
+                    let (a, z) = range.unwrap_or((0, data.len() - 1));
+                    let mut head = format!("HTTP/1.1 {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: {}\r\n",
+                        if range.is_some() { "206 Partial Content" } else { "200 OK" }, z + 1 - a);
+                    if range.is_some() { head += &format!("Content-Range: bytes {a}-{z}/{}\r\n", data.len()); }
+                    let _ = c.write_all((head + "\r\n").as_bytes()).await;
+                    let short = z - a > 1000 && (cuts.fetch_sub(1, Ordering::SeqCst) as i64) > 0;
+                    let _ = c.write_all(&data[a..if short { a + (z - a) / 2 } else { z + 1 }]).await;
+                    let _ = c.shutdown().await;
+                });
+            }
+        });
+        format!("http://{at}/file.bin")
+    }
+
+    fn quiet_engine(conns: usize) -> Arc<Engine> {
+        let e = Engine::new(tokio::runtime::Handle::current());
+        let mut s = e.settings.lock();
+        (s.connections, s.auto_scan, s.auto_extract, s.notifications, s.host_limits) = (conns, false, false, false, String::new());
+        drop(s);
+        e
+    }
+
+    /// Downloads `url` into `dir`, on top of whatever is there, and returns the finished file.
+    async fn fetch(e: &Arc<Engine>, url: &str, dir: &Path) -> Vec<u8> {
+        let (added, _) = e.add(AddRequest { links: vec![url.into()], dir: Some(dir.into()), ..Default::default() });
+        assert_eq!(added, 1);
+        let id = e.jobs.lock().last().unwrap().id;
+        e.update(id, |j| j.file_path = Some(dir.join("file.bin")));
+        for _ in 0..600 {
+            e.schedule();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            match e.get(id).unwrap().status {
+                Status::Done => return std::fs::read(dir.join("file.bin")).unwrap(),
+                Status::Failed(m) => panic!("{m}"),
+                _ => {}
+            }
+        }
+        panic!("never finished");
+    }
+
+    fn fresh(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("osm-dl-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// A half-finished file as several connections leave it: full size, with a gap.
+    fn half_done(dir: &Path, data: &[u8]) {
+        let (t, h) = (data.len(), data.len() / 2);
+        let mut part = vec![0u8; t];
+        part[..h / 2].copy_from_slice(&data[..h / 2]);
+        std::fs::write(dir.join("file.bin.osmpart"), part).unwrap();
+        let meta = format!(r#"{{"total":{t},"segs":[{{"start":0,"end":{h},"pos":{}}},{{"start":{h},"end":{t},"pos":{h}}}]}}"#, h / 2);
+        std::fs::write(dir.join("file.bin.osmpart.json"), meta).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn several_connections_give_the_same_file() {
+        let (d, data) = (fresh("many"), body(5_000_003));
+        let url = serve(data.clone(), true, 2).await;
+        assert!(fetch(&quiet_engine(4), &url, &d).await == data);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "leftovers");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Going on with one connection once took the pre-sized file for a finished one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_connection_fills_the_gaps_too() {
+        let (d, data) = (fresh("one"), body(3_000_000));
+        half_done(&d, &data);
+        let url = serve(data.clone(), true, 0).await;
+        assert!(fetch(&quiet_engine(1), &url, &d).await == data);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_cannot_resume_starts_over() {
+        let (d, data) = (fresh("plain"), body(3_000_000));
+        half_done(&d, &data);
+        let url = serve(data.clone(), false, 0).await;
+        assert!(fetch(&quiet_engine(4), &url, &d).await == data);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Partial files from before 0.7 had no record when only one connection was used.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn older_partial_files_carry_on() {
+        let (d, data) = (fresh("old"), body(3_000_000));
+        std::fs::write(d.join("file.bin.osmpart"), &data[..1_000_000]).unwrap();
+        let url = serve(data.clone(), true, 0).await;
+        assert!(fetch(&quiet_engine(3), &url, &d).await == data);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_to_retry_is_still_busy_and_pausing_is_not_finishing() {
+        let e = quiet_engine(1);
+        e.add(AddRequest { links: vec!["https://example.com/a.bin".into()], dir: Some(fresh("busy")), ..Default::default() });
+        let id = e.jobs.lock()[0].id;
+        e.update(id, |j| { j.status = Status::Failed("x".into()); j.retry_soon = true; });
+        e.ended.store(true, Ordering::Relaxed);
+        assert!(e.busy());
+        e.pause(id);
+        assert!(!e.busy() && !e.ended.load(Ordering::Relaxed));
+        assert_eq!(e.get(id).unwrap().status, Status::Paused);
+        e.resume(id);
+        assert!(e.busy());
+    }
 
     #[test]
     fn package_hint_only_for_real_parts() {

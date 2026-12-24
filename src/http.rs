@@ -37,9 +37,21 @@ struct Meta {
     segs: Vec<Seg>,
 }
 
+impl Meta {
+    /// The pieces cover the file exactly once.
+    fn fits(&self) -> bool {
+        let mut s: Vec<&Seg> = self.segs.iter().collect();
+        s.sort_by_key(|s| s.start);
+        let mut at = 0;
+        s.iter().all(|s| { let ok = s.start == at && s.start <= s.pos && s.pos <= s.end; at = s.end; ok }) && at == self.total
+    }
+}
+
 pub struct Probe {
     pub size: Option<u64>,
     pub ranges: bool,
+    /// The server answered with just the part that was asked for, so several connections work.
+    pub partial: bool,
     pub filename: Option<String>,
     pub html: bool,
     pub body: String,
@@ -78,7 +90,7 @@ pub async fn probe(client: &reqwest::Client, url: &str, h: &HeaderMap, use_range
         let resp = client.get(url).headers(h.clone()).send().await?;
         if !resp.status().is_success() { bail!("server returned HTTP {}", resp.status()); }
         let final_url = resp.url().to_string();
-        return Ok(Probe { size: resp.content_length(), ranges: false, filename: None, html: false, body: String::new(), final_url, alt_ua: false });
+        return Ok(Probe { size: resp.content_length(), ranges: false, partial: false, filename: None, html: false, body: String::new(), final_url, alt_ua: false });
     }
     if st.as_u16() == 403 && !h.contains_key(reqwest::header::USER_AGENT) {
         // Some servers only talk to browsers; try once more under a browser's name.
@@ -96,7 +108,8 @@ pub async fn probe(client: &reqwest::Client, url: &str, h: &HeaderMap, use_range
     let filename = hdr(CONTENT_DISPOSITION)
         .and_then(|cd| util::filename_from_content_disposition(&cd))
         .or_else(|| util::filename_from_url(resp.url().as_str()).filter(|n| n.contains('.')));
-    let (size, ranges) = if st.as_u16() == 206 {
+    let partial = st.as_u16() == 206;
+    let (size, ranges) = if partial {
         let size = hdr(CONTENT_RANGE).and_then(|cr| cr.rsplit('/').next().and_then(|t| t.trim().parse::<u64>().ok()));
         (size, size.is_some())
     } else {
@@ -106,7 +119,7 @@ pub async fn probe(client: &reqwest::Client, url: &str, h: &HeaderMap, use_range
     let final_url = resp.url().to_string();
     // Keep the page text so unknown hosts can be handled generically.
     let body = if html { resp.text().await.unwrap_or_default() } else { String::new() };
-    Ok(Probe { size, ranges, filename, html, body, final_url, alt_ua: false })
+    Ok(Probe { size, ranges, partial, filename, html, body, final_url, alt_ua: false })
 }
 
 pub async fn run(ctl: &JobCtl) -> Result<()> {
@@ -191,8 +204,9 @@ pub async fn run(ctl: &JobCtl) -> Result<()> {
     if let Some(m) = engine.host_limit(&resolved.url).or_else(|| engine.host_limit(&job.source)) { conns = conns.min(m.max(1)); }
     let mega = resolved.mega.clone();
     match p.size {
-        Some(total) if p.ranges && total > MIN_SPLIT && conns > 1 => {
-            segmented(ctl, &engine, &resolved.url, &headers, &path, total, conns, mega).await?
+        // Also with one connection: its record of what has arrived is what makes resuming safe.
+        Some(total) if p.partial && p.ranges && total > 0 => {
+            segmented(ctl, &engine, &resolved.url, &headers, &path, total, if total > MIN_SPLIT { conns } else { 1 }, mega).await?
         }
         _ => single(ctl, &engine, &resolved.url, &headers, &path, p.ranges, p.size, mega).await?,
     }
@@ -250,21 +264,33 @@ struct Shared {
 async fn segmented(ctl: &JobCtl, engine: &Arc<Engine>, url: &str, headers: &HeaderMap, path: &Path, total: u64, conns: usize, mega: Option<hosters::mega::MegaKey>) -> Result<()> {
     let part = util::part_path(path);
     let metap = util::meta_path(path);
+    let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
     let saved: Option<Meta> = std::fs::read(&metap).ok()
         .and_then(|b| serde_json::from_slice::<Meta>(&b).ok())
-        .filter(|m| m.total == total && std::fs::metadata(&part).map(|md| md.len() == total).unwrap_or(false));
+        .filter(|m| m.total == total && have == total && m.fits());
     let segs = match saved {
         Some(m) => m.segs,
         None => {
-            let f = std::fs::File::create(&part).with_context(|| format!("can't create {}", part.display()))?;
+            // A shorter file with no record next to it came in front to back: carry on from its end.
+            let keep = if metap.exists() || have >= total { 0 } else { have };
+            let segs: Vec<Seg> = if keep > 0 {
+                vec![Seg { start: 0, end: total, pos: keep, active: false }]
+            } else {
+                let n = conns as u64;
+                let step = total / n;
+                (0..n).map(|i| {
+                    let start = i * step;
+                    let end = if i == n - 1 { total } else { (i + 1) * step };
+                    Seg { start, end, pos: start, active: false }
+                }).collect()
+            };
+            // The record comes first: a full-size file without one would look finished.
+            util::replace_file(&metap, &serde_json::to_vec(&Meta { total, segs: segs.clone() })?)
+                .with_context(|| format!("can't write to {}", metap.display()))?;
+            let f = std::fs::OpenOptions::new().write(true).create(true).truncate(keep == 0).open(&part)
+                .with_context(|| format!("can't create {}", part.display()))?;
             f.set_len(total).context("not enough disk space?")?;
-            let n = conns as u64;
-            let step = total / n;
-            (0..n).map(|i| {
-                let start = i * step;
-                let end = if i == n - 1 { total } else { (i + 1) * step };
-                Seg { start, end, pos: start, active: false }
-            }).collect()
+            segs
         }
     };
     let done0: u64 = segs.iter().map(|s| s.pos - s.start).sum();
@@ -283,11 +309,17 @@ async fn segmented(ctl: &JobCtl, engine: &Arc<Engine>, url: &str, headers: &Head
         job_limit: crate::engine::RateLimiter::new(ctl.job().map(|j| j.limit_kbps * 1024).unwrap_or(0)),
         mega,
     });
-    let save_meta = |sh: &Shared| {
-        let m = Meta { total, segs: sh.segs.lock().clone() };
-        if let Ok(b) = serde_json::to_vec(&m) { let _ = std::fs::write(&metap, b); }
+    // The record must never be ahead of the file, or a power cut leaves holes that look downloaded:
+    // note the positions, make sure those bytes are on the disk, then write the record.
+    let save_meta = |sh: &Arc<Shared>| {
+        let (sh, metap) = (sh.clone(), metap.clone());
+        tokio::task::spawn_blocking(move || {
+            let m = Meta { total, segs: sh.segs.lock().clone() };
+            if sh.file.sync_data().is_err() { return; }
+            if let Ok(b) = serde_json::to_vec(&m) { let _ = util::replace_file(&metap, &b); }
+        })
     };
-    save_meta(&sh);
+    let mut saving = save_meta(&sh);
 
     let mut set = tokio::task::JoinSet::new();
     for w in 0..conns {
@@ -316,14 +348,15 @@ async fn segmented(ctl: &JobCtl, engine: &Arc<Engine>, url: &str, headers: &Head
                 } else {
                     ctl.set_detail(format!("{live} connection{}", if live == 1 { "" } else { "s" }));
                 }
-                if last_save.elapsed() > Duration::from_secs(2) {
-                    save_meta(&sh);
+                if last_save.elapsed() > Duration::from_secs(4) && saving.is_finished() {
+                    saving = save_meta(&sh);
                     last_save = Instant::now();
                 }
             }
         }
     }
-    save_meta(&sh);
+    let _ = saving.await;
+    let _ = save_meta(&sh).await;
     ctl.progress(sh.done.load(Ordering::Relaxed), Some(total));
     if ctl.token.is_cancelled() {
         bail!("cancelled");
@@ -333,7 +366,6 @@ async fn segmented(ctl: &JobCtl, engine: &Arc<Engine>, url: &str, headers: &Head
         let e = sh.last_err.lock().clone().unwrap_or_else(|| "download incomplete".into());
         bail!("{e}");
     }
-    let _ = sh.file.sync_all();
     Ok(())
 }
 
@@ -428,6 +460,8 @@ async fn fetch_range(sh: &Shared, idx: usize) -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 async fn single(ctl: &JobCtl, engine: &Arc<Engine>, url: &str, headers: &HeaderMap, path: &Path, ranges: bool, size: Option<u64>, mega: Option<hosters::mega::MegaKey>) -> Result<()> {
     let part = util::part_path(path);
+    // Left by several connections: full size already, but with gaps this way can't fill.
+    if std::fs::remove_file(util::meta_path(path)).is_ok() { let _ = std::fs::remove_file(&part); }
     let job_limit = crate::engine::RateLimiter::new(0);
     ctl.set_detail(if ranges { "1 connection" } else { "1 connection (server doesn't allow resume)" });
     let mut last_err = None;
@@ -435,7 +469,8 @@ async fn single(ctl: &JobCtl, engine: &Arc<Engine>, url: &str, headers: &HeaderM
         if ctl.token.is_cancelled() { bail!("cancelled"); }
         let mut start = if ranges { std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0) } else { 0 };
         if let Some(s) = size {
-            if start >= s && s > 0 { return Ok(()); }
+            if start == s && s > 0 { return Ok(()); }
+            if start > s { start = 0; }
         }
         let mut req = engine.client.get(url).headers(headers.clone());
         if start > 0 { req = req.header(RANGE, format!("bytes={start}-")); }

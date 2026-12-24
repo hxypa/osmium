@@ -2,7 +2,7 @@
 
 <img src="assets/icon.png" width="84" alt="Osmium">
 
-# osmium
+# Osmium
 
 **One quiet app for every download.** Windows and Linux.<br>
 Files, file hosts, torrents and videos, each checked for malware when it lands.

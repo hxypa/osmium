@@ -304,10 +304,10 @@ pub fn logo(ui: &mut egui::Ui, p: &Pal, scale: f32, color: Color32, subtitle: bo
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(3.0 * scale);
-            ui.label(egui::RichText::new("osmium").family(FontFamily::Monospace).size(21.0 * scale).color(color));
+            ui.label(egui::RichText::new("Osmium").family(FontFamily::Monospace).size(21.0 * scale).color(color));
             if subtitle {
                 ui.add_space(2.0);
-                ui.label(egui::RichText::new("download · torrent · media · scan").family(FontFamily::Monospace).size(9.5 * scale.min(1.2)).color(p.faint));
+                ui.label(egui::RichText::new("Download · Torrent · Media · Scan").family(FontFamily::Monospace).size(9.5 * scale.min(1.2)).color(p.faint));
                 ui.label(grad_text("by hxypa", 9.5 * scale.min(1.2), p.gold, p.blue))
                     .on_hover_text("Osmium is made by hxypa");
             }
@@ -624,7 +624,7 @@ pub fn logo_ruled(ui: &mut egui::Ui, p: &Pal) {
 pub fn logo_cursor(ui: &mut egui::Ui, p: &Pal, size: f32) {
     let t = ui.input(|i| i.time);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("osmium").family(FontFamily::Monospace).size(size).color(p.text).strong());
+        ui.label(egui::RichText::new("Osmium").family(FontFamily::Monospace).size(size).color(p.text).strong());
         let (r, _) = ui.allocate_exact_size(Vec2::new(size * 0.55, size), Sense::hover());
         if (t * 2.0) as i64 % 2 == 0 {
             ui.painter().rect_filled(Rect::from_min_size(Pos2::new(r.left(), r.bottom() - 3.0), Vec2::new(r.width(), 2.5)), Rounding::ZERO, p.text);

@@ -18,7 +18,7 @@ mod ui;
 mod util;
 mod plat;
 
-use engine::{AddRequest, Engine, Settings, Status};
+use engine::{AddRequest, Engine, Settings};
 use std::time::Duration;
 
 fn settings_port() -> u16 {
@@ -128,7 +128,7 @@ fn run_headless(engine: &std::sync::Arc<Engine>, rt: &tokio::runtime::Runtime) {
                     j.detail
                 );
             }
-            let pending = jobs.iter().any(|j| matches!(j.status, Status::Queued | Status::Resolving | Status::Downloading));
+            let pending = jobs.iter().any(|j| j.working());
             // Stay up a few seconds so links can arrive through the browser bridge.
             if !pending && started.elapsed() > Duration::from_secs(5) {
                 break;

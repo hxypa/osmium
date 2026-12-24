@@ -787,7 +787,7 @@ impl eframe::App for App {
                             let e = engine.clone();
                             let a2 = a.clone();
                             engine.rt.spawn(async move {
-                                if let Err(err) = crate::update::install(&e, &a2).await {
+                                if let Err(err) = crate::update::install(&e, &a2, false).await {
                                     *e.update_error.lock() = Some(format!("{err:#}"));
                                     e.request_repaint();
                                 }
@@ -810,14 +810,21 @@ impl eframe::App for App {
                 let active = jobs.iter().filter(|j| j.status.is_active()).count();
                 let queued = jobs.iter().filter(|j| j.status == Status::Queued).count();
                 let sep = |ui: &mut egui::Ui| { ui.label(mono("│", 11.0, p.line)); };
-                ui.label(mono(format!("↓ {}", fmt_speed(engine.total_speed()).if_empty("0 B/s")), 11.5, p.text)).on_hover_text("Download speed right now");
-                sep(ui);
-                ui.label(mono(format!("{active} downloading · {queued} waiting"), 11.0, p.dim))
-                    .on_hover_text("Waiting downloads start on their own when a slot frees up. Change how many run at once in settings.");
-                sep(ui);
-                ui.label(mono(format!("{} this time", fmt_bytes(engine.session_bytes.load(std::sync::atomic::Ordering::Relaxed))), 11.0, p.dim))
-                    .on_hover_text("Everything Osmium has downloaded since you opened it");
-                sep(ui);
+                // Keeps the clickable part on the same line as the rest.
+                ui.spacing_mut().interact_size.y = 0.0;
+                ui.spacing_mut().button_padding.y = 0.0;
+                // Only what is going on; the speed itself is at the top.
+                if active + queued > 0 {
+                    ui.label(mono(format!("{active} downloading · {queued} waiting"), 11.0, p.dim))
+                        .on_hover_text("Waiting downloads start on their own when a slot frees up. Change how many run at once in settings.");
+                    sep(ui);
+                }
+                let so_far = engine.session_bytes.load(std::sync::atomic::Ordering::Relaxed);
+                if so_far > 0 {
+                    ui.label(mono(format!("{} this time", fmt_bytes(so_far)), 11.0, p.dim))
+                        .on_hover_text("Everything Osmium has downloaded since you opened it");
+                    sep(ui);
+                }
                 let alt = engine.alt_active();
                 let lim = engine.effective_limit_kbps();
                 let label = if alt { format!("slow mode on · {}/s{}", fmt_bytes(settings.alt_limit_kbps * 1024), if !settings.alt_enabled { " (scheduled)" } else { "" }) }
@@ -895,8 +902,7 @@ impl eframe::App for App {
                 let scanned: Vec<Verdict> = jobs.iter().filter_map(|j| j.scan.as_ref().map(|s| s.verdict)).chain(engine.pkg_scans.lock().values().map(|s| s.verdict)).collect();
                 let bad = scanned.iter().filter(|v| **v >= Verdict::Caution).count();
                 ui.label(mono(format!("{} checked", scanned.len()), 12.0, p.text));
-                ui.label(mono(format!("{bad} need attention"), 12.0, if bad > 0 { p.red } else { p.dim }));
-                ui.label(mono(if settings.vt_api_key.is_empty() { "virustotal: not set" } else { "virustotal: on" }, 11.0, p.faint));
+                if bad > 0 { ui.label(mono(format!("{bad} need attention"), 12.0, p.red)); }
             });
             ui.add_space(6.0);
             theme::boxed(ui, &p, "tips", |ui| {
@@ -1205,6 +1211,7 @@ fn package_card(ui: &mut egui::Ui, p: &Pal, name: &str, items: &[&Job], collapse
             }
             ui.label(mono(format!("{done}/{} files", items.len()), 11.5, p.dim));
             if failed > 0 { ui.label(mono(format!("{failed} failed"), 11.5, p.red)); }
+            if complete { ui.label(raw(fmt_bytes(total), 11.5, p.dim)); ui.label(mono("done", 11.5, p.green)); }
             if scan_badge(ui, p, scan, scanning) { actions.push(Action::ShowReport(ReportTarget::Package(dir.clone()))); }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(ui, p, Icon::Close, "Remove package") { actions.push(Action::Remove(ids.clone(), format!("package “{name}” ({} files)", items.len()))); }
@@ -1216,25 +1223,26 @@ fn package_card(ui: &mut egui::Ui, p: &Pal, name: &str, items: &[&Job], collapse
                 }
             });
         });
-        ui.horizontal(|ui| {
+        if !complete { ui.horizontal(|ui| {
             let frac = if total > 0 { got as f32 / total as f32 } else { done as f32 / items.len() as f32 };
-            theme::bar(ui, p, frac, (ui.available_width() - 330.0).max(120.0), 5.0, if complete { p.green } else { p.fill });
+            theme::bar(ui, p, frac, (ui.available_width() - 330.0).max(120.0), 5.0, p.fill);
             ui.label(mono(format!("{:>5.1}%", frac * 100.0), 11.5, p.text));
             ui.label(mono(format!("{} / {}", fmt_bytes(got), fmt_bytes(total)), 11.5, p.dim));
             ui.label(mono(fmt_speed(speed), 11.5, p.text));
-        });
-        if complete {
+        }); }
+        // What can be done with it now; nothing when there is nothing left to do.
+        let setup = if complete { find_setup(&dir) } else { None };
+        let packed = complete && setup.is_none() && crate::extract::find_archive(&dir).is_some();
+        if complete && (setup.is_some() || packed || extracting.is_some() || ex_err.is_some() || scan.is_some()) {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.label(mono("■ complete — next:", 11.5, p.green));
-                let setup = find_setup(&dir);
                 let danger = scan.is_some_and(|s| s.verdict == Verdict::Danger);
                 if let Some(e) = &extracting {
                     let t = ui.input(|i| i.time);
                     let pct = e.trim_start_matches("extracting ").trim_end_matches('%').parse::<f32>().unwrap_or(0.0) / 100.0;
                     theme::bar(ui, p, pct.max(((t * 0.7).sin() as f32 * 0.02).abs()), 160.0, 4.0, p.fill);
                     ui.label(mono(e, 11.0, p.text));
-                } else if setup.is_none() && crate::extract::find_archive(&dir).is_some() {
+                } else if packed {
                     if ui.add(egui::Button::new(mono("extract", 11.0, p.text))).on_hover_text("unpack with 7-Zip").clicked() { actions.push(Action::Extract(dir.clone())); }
                 }
                 if let Some(e) = &ex_err { ui.label(mono(format!("extract failed: {e} ·"), 11.0, p.red)); }
@@ -1272,7 +1280,9 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
         .stroke(Stroke::new(if sel { 1.5_f32 } else { 1.0_f32 }, if sel { theme::mix(p.blue, p.text, 0.35) } else if row_hover { p.dim.gamma_multiply(0.55) } else { p.line.gamma_multiply(0.7) })).rounding(Rounding::same(6.0 * p.round)).inner_margin(egui::Margin::symmetric(12.0, 8.0)).show(ui, |ui| {
         ui.horizontal(|ui| {
             kind_tag(ui, p, j.kind);
-            let w = (ui.available_width() - 240.0).max(80.0);
+            // A finished download needs no bar: one line says it all.
+            let done = j.status == Status::Done;
+            let w = (ui.available_width() - if done { 330.0 } else { 240.0 }).max(80.0);
             ui.allocate_ui_with_layout(Vec2::new(w, 20.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.add(egui::Label::new(raw(&j.name, 13.0, p.text)).truncate()).on_hover_text(&j.source);
                 if scan_badge(ui, p, j.scan.as_ref(), j.scanning) { actions.push(Action::ShowReport(ReportTarget::Job(j.id))); }
@@ -1297,18 +1307,26 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
                     Status::Failed(_) => { if theme::icon_button(ui, p, Icon::Retry, "Retry (keeps what's downloaded)") { actions.push(Action::Resume(vec![j.id])); } }
                     Status::Done => { if j.kind != Kind::Torrent && theme::icon_button(ui, p, Icon::Retry, "Download again") { actions.push(Action::Restart(j.id)); } }
                 }
+                if done {
+                    // Torrents have one button fewer; keep the words in line all the same.
+                    if j.kind == Kind::Torrent { ui.add_space(32.0); }
+                    ui.add_space(6.0);
+                    ui.label(mono("done", 11.5, p.green));
+                    ui.add_space(6.0);
+                    ui.label(raw(fmt_bytes(j.total.unwrap_or(j.downloaded)), 11.5, p.dim));
+                }
             });
         });
-        ui.horizontal(|ui| {
+        if j.status != Status::Done { ui.horizontal(|ui| {
             let frac = j.progress();
-            let color = match j.status { Status::Done => p.green, Status::Failed(_) => p.red, Status::Paused | Status::Queued => p.dim, _ => p.fill };
+            let color = match j.status { Status::Failed(_) => p.red, Status::Paused | Status::Queued => p.dim, _ => p.fill };
             let bw = (ui.available_width() - 520.0).clamp(140.0, 420.0);
             if j.segs.is_empty() || j.status != Status::Downloading {
-                ui.vertical(|ui| { ui.add_space(6.0); theme::bar(ui, p, frac, bw, 5.0, color); });
+                ui.vertical(|ui| { ui.add_space(8.5); theme::bar(ui, p, frac, bw, 5.0, color); });
             } else {
-                ui.vertical(|ui| { ui.add_space(4.0); theme::segmap(ui, p, &j.segs, frac, bw, 8.0, color); }).response.on_hover_text("connection map: each block is one connection");
+                ui.vertical(|ui| { ui.add_space(7.0); theme::segmap(ui, p, &j.segs, frac, bw, 8.0, color); }).response.on_hover_text("connection map: each block is one connection");
             }
-            let pct = if j.total.is_some() || j.status == Status::Done { format!("{:>5.1}%", frac * 100.0) } else { "  ···".into() };
+            let pct = if j.total.is_some() { format!("{:>5.1}%", frac * 100.0) } else { "  ···".into() };
             // Fixed-width, left-aligned columns, so every row lines up.
             let cell = |ui: &mut egui::Ui, w: f32, t: RichText| {
                 ui.allocate_ui_with_layout(Vec2::new(w, 18.0), Layout::left_to_right(Align::Center), |ui| { ui.set_min_width(w); ui.add(egui::Label::new(t).truncate()); });
@@ -1316,8 +1334,7 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
             ui.add_space(6.0);
             cell(ui, 58.0, mono(pct, 11.5, p.text));
             let size = match j.total {
-                Some(t) if j.status != Status::Done => format!("{} / {}", fmt_bytes(j.downloaded), fmt_bytes(t)),
-                Some(t) => fmt_bytes(t),
+                Some(t) => format!("{} / {}", fmt_bytes(j.downloaded), fmt_bytes(t)),
                 None if j.downloaded > 0 => fmt_bytes(j.downloaded),
                 None => "—".into(),
             };
@@ -1328,7 +1345,7 @@ fn job_row(ui: &mut egui::Ui, p: &Pal, j: &Job, sel: bool, ex: (Option<String>, 
             let mut st = match &j.status { Status::Failed(_) => "failed".to_string(), s => s.label().to_lowercase() };
             if !j.detail.is_empty() { st = format!("{st} · {}", j.detail); }
             ui.add(egui::Label::new(mono(st, 11.5, status_color(p, &j.status))).truncate());
-        });
+        }); }
         if let Some(x) = &ex.0 { ui.label(mono(format!("  └ unpacking · {x}"), 11.0, p.blue)); }
         if let Some(x) = &ex.1 { ui.label(mono(format!("  └ couldn't unpack: {x}"), 11.0, p.red)); }
         if let Status::Failed(e) = &j.status {

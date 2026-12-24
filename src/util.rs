@@ -151,6 +151,42 @@ pub fn package_name_from_file(name: &str) -> String {
     sanitize_filename(&n)
 }
 
+fn beside(p: &Path, ext: &str) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(ext);
+    PathBuf::from(s)
+}
+
+/// Writes a small file so that a crash or power cut leaves either the old one or the new one,
+/// never half of one.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = beside(path, ".tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)
+}
+
+/// Reads a saved JSON file. A damaged one is kept aside as `.broken` and the last good copy is used.
+pub fn read_saved<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let (bak, bytes) = (beside(path, ".bak"), std::fs::read(path).ok());
+    if let Some(b) = &bytes {
+        if let Ok(v) = serde_json::from_slice(b) {
+            let _ = replace_file(&bak, b);
+            return Some(v);
+        }
+        let _ = std::fs::copy(path, beside(path, ".broken"));
+    }
+    serde_json::from_slice(&std::fs::read(bak).ok()?).ok()
+}
+
+/// The first `n` characters.
+pub fn clip(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -174,6 +210,27 @@ pub fn write_all_at(f: &std::fs::File, mut buf: &[u8], mut off: u64) -> std::io:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_damaged_settings_file_falls_back_to_the_last_good_one() {
+        let d = std::env::temp_dir().join(format!("osm-saved-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("x.json");
+        assert_eq!(read_saved::<Vec<u32>>(&p), None);
+        replace_file(&p, b"[1,2]").unwrap();
+        assert_eq!(read_saved::<Vec<u32>>(&p), Some(vec![1, 2]));
+        // What a power cut leaves behind.
+        std::fs::write(&p, [0u8; 5]).unwrap();
+        assert_eq!(read_saved::<Vec<u32>>(&p), Some(vec![1, 2]));
+        assert!(d.join("x.json.broken").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn clip_counts_letters_not_bytes() {
+        assert_eq!(clip("né漢字", 3), "né漢");
+    }
+
     #[test]
     fn names() {
         assert_eq!(package_name_from_file("Some_Project_--_example.site_--_.part01.rar"), "Some Project");
